@@ -137,8 +137,8 @@ class UpgradeTests(unittest.TestCase):
             commands.side_effect=lambda *a,**kw:'' if a[0]=='sv' else fake(*a,**kw)
             with patch('deploy.upgrade.Service.active',return_value=True),patch('deploy.upgrade.status',return_value={'running':False}):upgrade(self.args)
             calls=[call.args for call in commands.call_args_list]
-            self.assertIn(('sv','down','placekeeper'),calls)
-            self.assertIn(('sv','up','placekeeper'),calls)
+            self.assertIn(('sv','down',Service(self.args).name),calls)
+            self.assertIn(('sv','up',Service(self.args).name),calls)
 
     def test_target_without_safe_installer_is_rejected(self):
         self.args.ref=self.old
@@ -167,7 +167,7 @@ class UpgradeTests(unittest.TestCase):
             fake=commands.side_effect
             commands.side_effect=lambda *a,**kw:'' if a[0]=='sv' else fake(*a,**kw)
             with patch('deploy.upgrade.Service.active',return_value=False),patch('deploy.upgrade.status',return_value={'runtime':{'ready':True}}):upgrade(self.args)
-            self.assertIn(('sv','up','placekeeper'),[call.args for call in commands.call_args_list])
+            self.assertIn(('sv','up',Service(self.args).name),[call.args for call in commands.call_args_list])
 
     def test_failed_repair_does_not_restart_incompatible_old_environment(self):
         from urllib.error import URLError
@@ -177,6 +177,6 @@ class UpgradeTests(unittest.TestCase):
             commands.side_effect=lambda *a,**kw:'' if a[0]=='sv' else fake(*a,**kw)
             with patch('deploy.upgrade.Service.active',return_value=True),patch('deploy.upgrade.status',side_effect=URLError('old server unavailable')):
                 with self.assertRaisesRegex(RuntimeError,'Service left stopped'):upgrade(self.args)
-            self.assertNotIn(('sv','up','placekeeper'),[call.args for call in commands.call_args_list])
+            self.assertNotIn(('sv','up',Service(self.args).name),[call.args for call in commands.call_args_list])
         self.assertEqual((self.checkout/'.venv/pyvenv.cfg').read_text(),'version = 0.0.1\n')
         for name,value in self.original.items():self.assertEqual((self.root/name).read_bytes(),value)
