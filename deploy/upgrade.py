@@ -71,6 +71,8 @@ class Service:
         self.command=(['sv'] if args.termux_service else ['systemctl']+(['--user'] if args.user_service else []))
         self.name=args.termux_service or args.service
         self.termux=bool(args.termux_service)
+        if self.termux and os.environ.get('PREFIX') and '/' not in self.name:
+            self.name=str(Path(os.environ['PREFIX'])/'var/service'/self.name)
     def active(self):
         if not self.name:return False
         command=self.command+(['status',self.name] if self.termux else ['is-active','--quiet',self.name])

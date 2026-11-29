@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from deploy.upgrade import data_directory, upgrade
+from deploy.upgrade import Service, data_directory, upgrade
 
 
 class UpgradeTests(unittest.TestCase):
@@ -120,6 +120,15 @@ class UpgradeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'still active'):upgrade(self.args)
             self.assertNotIn(('systemctl','stop','placekeeper-web.service'),[call.args for call in commands.call_args_list])
         self.assertEqual(self.git('rev-parse','HEAD').strip(),self.old)
+
+    def test_termux_service_resolves_without_interactive_shell_svdir(self):
+        self.args.termux_service='placekeeper'
+        with patch.dict(os.environ,{'PREFIX':'/termux/usr'}):
+            service=Service(self.args)
+        self.assertEqual(service.name,'/termux/usr/var/service/placekeeper')
+        with patch('deploy.upgrade.subprocess.run',return_value=subprocess.CompletedProcess([],0,'run: service: (pid 1) 1s','')) as call:
+            self.assertTrue(service.active())
+            self.assertEqual(call.call_args.args[0],['sv','status',service.name])
 
     def test_termux_service_uses_existing_supervisor(self):
         self.args.termux_service='placekeeper'
