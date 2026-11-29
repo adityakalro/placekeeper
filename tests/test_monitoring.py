@@ -149,3 +149,23 @@ class MonitoringTests(unittest.TestCase):
         finally:
             jobs.stop_scheduler();scheduler.join(timeout=2)
         self.assertFalse(scheduler.is_alive())
+
+    def test_environment_failure_is_visible_and_not_retried(self):
+        from placekeeper.errors import EnvironmentFailure
+        def fail(notify):raise EnvironmentFailure('Python changed. Rebuild the environment.')
+        jobs=Jobs(self.root,sync=fail);jobs.set_schedule(True)
+        jobs.monitor.begin('progress');jobs.lock.acquire()
+        jobs.run('progress',scheduled=True)
+        self.assertEqual(jobs.last['message'],'Python changed. Rebuild the environment.')
+        self.assertEqual(jobs.monitor.retries(),{})
+
+    def test_runtime_failure_is_reported_before_a_job_and_recovers(self):
+        jobs=Jobs(self.root)
+        with patch('placekeeper.web.app.environment_issue',return_value='Python changed; repair required'):
+            state=jobs.status()
+            self.assertFalse(state['runtime']['ready'])
+            self.assertIn('Python changed',state['health']['issues'][0])
+            with self.assertRaisesRegex(ValueError,'repair required'):jobs.start('progress')
+        with patch('placekeeper.web.app.environment_issue',return_value=None):
+            state=jobs.status();self.assertTrue(state['runtime']['ready'])
+            self.assertFalse(any('Python changed' in issue for issue in state['health']['issues']))

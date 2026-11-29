@@ -5,14 +5,16 @@ Short-lived processes keep large book indexes out of the web process.
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import signal
 import subprocess
 import sys
 import threading
 
-from placekeeper.errors import ReadFailure
+from placekeeper.errors import EnvironmentFailure, ReadFailure
 from placekeeper.storage import ROOT
+from placekeeper.runtime import validate_environment
 
 
 def run_worker(root, job, notify, *, dry_run=False, timeout=900, book_id=None):
@@ -41,6 +43,7 @@ def run_worker(root, job, notify, *, dry_run=False, timeout=900, book_id=None):
         timer.daemon = True
         timer.start()
         result = None
+        environment_error = None
         try:
             for line in process.stdout:
                 try:
@@ -49,13 +52,16 @@ def run_worker(root, job, notify, *, dry_run=False, timeout=900, book_id=None):
                     raise ReadFailure('The job returned an invalid response.') from None
                 if not isinstance(event, dict):
                     raise ReadFailure('The job returned an invalid response.')
-                if 'phase' in event:
+                if isinstance(event.get('environment_error'),str):
+                    environment_error=event['environment_error'][:500]
+                elif 'phase' in event:
                     notify(event['phase'])
                 elif 'result' in event:
                     result = event['result']
             code = process.wait()
             if expired.is_set():
                 raise ReadFailure('Email delivery timed out. Check Kindle before retrying; an uncertain send is protected against duplicates.' if job=='email' else 'The job timed out. Check the last sync before retrying.')
+            if environment_error is not None:raise EnvironmentFailure(environment_error)
             expected = list if job == 'progress' else dict
             if code or not isinstance(result, expected):
                 raise ReadFailure('The job could not finish. Check the connection and try again.')
@@ -77,6 +83,7 @@ def main():
     args = parser.parse_args()
     if args.dry_run and args.job != 'progress':
         parser.error('Preview is only available for progress jobs')
+    validate_environment()
     def emit(**event):
         print(json.dumps(event), flush=True)
 
@@ -96,4 +103,12 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:main()
+    except (EnvironmentFailure,ModuleNotFoundError) as error:
+        if isinstance(error,EnvironmentFailure):message=str(error)
+        else:
+            name=error.name or 'required package'
+            if not re.fullmatch(r'[A-Za-z0-9_.]+',name):name='required package'
+            message='The Placekeeper Python environment is missing '+name+'. Rebuild it with install.sh, then restart the service.'
+        print(json.dumps({'environment_error':message}),flush=True)
+        raise SystemExit(1)

@@ -170,6 +170,11 @@ class Monitor:
             self._issue('test')
             self._persist()
 
+    def runtime_issue(self, message):
+        with self.lock:
+            self._issue('runtime.environment',message)
+            self._persist()
+
     def snapshot(self):
         with self.lock:
             return deepcopy({'status': 'needs_attention' if self.state['issues'] else 'healthy',

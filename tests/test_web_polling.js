@@ -110,3 +110,23 @@ test('all removed books show a restore action rather than a discovery prompt',as
   const p=page();await p.respond({...status,books:[],removed_books:status.books,last:{status:'complete',books:[]}});
   assert.match(p.elements.get('resultMessage').textContent,/Restore a removed book/);
 });
+
+test('runtime failure blocks sync prominently even when last sync succeeded',async()=>{
+  const p=page();await p.respond(status);
+  p.context.render({...status,runtime:{ready:false,message:'Python changed; repair required',repair_command:'bash upgrade.sh --repair-environment'}});
+  assert.equal(p.elements.get('syncError').hidden,false);
+  assert.match(p.elements.get('syncErrorMessage').textContent,/Python changed/);
+  assert.equal(p.elements.get('runtimeRepair').hidden,false);
+  assert.equal(p.elements.get('sync').disabled,true);
+  assert.equal(p.elements.get('discover').disabled,true);
+  assert.notEqual(p.elements.get('phase').textContent,'Ready when you are.');
+  p.context.render({...status,runtime:{ready:true,message:null}});
+  assert.equal(p.elements.get('syncError').hidden,true);
+  assert.equal(p.elements.get('sync').disabled,false);
+});
+test('last failed progress job remains visible instead of showing ready',async()=>{
+  const p=page();await p.respond({...status,last:{status:'error',message:'Worker could not start'}});
+  assert.equal(p.elements.get('syncError').hidden,false);
+  assert.equal(p.elements.get('syncErrorMessage').textContent,'Worker could not start');
+  assert.equal(p.elements.get('phase').textContent,'Sync needs attention.');
+});

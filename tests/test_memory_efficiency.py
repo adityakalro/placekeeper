@@ -165,3 +165,22 @@ class MemoryTests(unittest.TestCase):
             self.assertEqual(run_worker(root, 'progress', phases.append, dry_run=True), [])
             with self.assertRaisesRegex(ReadFailure, 'timed out'):
                 run_worker(root, 'progress', phases.append, dry_run=True, timeout=.001)
+
+    def test_replaced_python_is_detected_by_running_server(self):
+        from placekeeper.runtime import environment_issue
+        with tempfile.TemporaryDirectory() as directory:
+            with patch('placekeeper.runtime.executable_stamp',return_value=(1,2,3,5)):
+                self.assertIsNone(environment_issue(Path(directory),baseline=(1,2,3,5)))
+                self.assertIn('changed while',environment_issue(Path(directory),baseline=(1,2,3,4)))
+
+    def test_python_minor_change_reports_environment_repair(self):
+        from placekeeper.errors import EnvironmentFailure
+        from placekeeper.sync.worker import validate_environment
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);(root/'pyvenv.cfg').write_text('version = 3.13.13\n')
+            validate_environment(root,(3,13,99))
+            with self.assertRaisesRegex(EnvironmentFailure,'Python changed from 3.13 to 3.14'):
+                validate_environment(root,(3,14,10))
+        with self.worker_module('import json; print(json.dumps({"environment_error":"Rebuild the Python environment"})); raise SystemExit(1)') as root:
+            with self.assertRaisesRegex(EnvironmentFailure,'Rebuild the Python environment'):
+                run_worker(root,'progress',lambda _:None)

@@ -66,3 +66,30 @@ Use `bash upgrade.sh --termux-service placekeeper` from the checkout to stop and
 restart the supervised service around a backed-up upgrade. For older commits
 without that command, follow the [bootstrap instructions](upgrading.md). Existing
 Termux:Boot scripts and supervisor configuration are retained.
+
+## Repair after a shared Python upgrade
+
+Termux package updates can replace the Python interpreter behind an existing
+virtual environment. A 3.13 environment does not become a working 3.14 environment
+just because its `bin/python` symlink now launches 3.14. Background workers can
+then fail to import packages such as `httpx` even while the old web process is
+still running. Placekeeper reports this as a Python environment problem and does
+not schedule network retries for it.
+
+From the Placekeeper checkout, run:
+
+```sh
+bash upgrade.sh --repair-environment --termux-service placekeeper
+```
+
+This backs up the existing data and environment, rebuilds dependencies with the
+current Python, and restarts the selected service after checking startup. It does
+not fetch or change application code. Keep the same `PLACEKEEPER_DATA_DIR` or pass
+`--data-root` for a custom location. Accounts, maps and progress are retained.
+For an older checkout without this option, use the
+[bootstrap repair instructions](upgrading.md#repair-after-a-termux-python-update).
+
+Any separately installed Python-based helpers (for example a local hostname
+advertiser) need their own environments rebuilt too. Verify a read-only sync
+preview before applying progress changes. This is distinct from an application
+upgrade: the upgrade command deliberately does not replace OS Python packages.

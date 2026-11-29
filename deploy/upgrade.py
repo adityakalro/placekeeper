@@ -8,6 +8,7 @@ import fcntl
 from datetime import datetime, timezone
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import socket
@@ -87,14 +88,23 @@ def _upgrade(args):
     checkout=Path(args.checkout).expanduser().resolve()
     root=data_directory(checkout,args.data_root)
     if sys.version_info<(3,13):raise ValueError('Install Python 3.13 or newer before upgrading.')
-    if run('git','status','--porcelain',cwd=checkout,capture=True).strip():
+    repair=getattr(args,'repair_environment',False)
+    cfg=checkout/'.venv/pyvenv.cfg'
+    saved=re.search(r'^version\s*=\s*(\d+\.\d+)',cfg.read_text(),re.MULTILINE) if cfg.exists() else None
+    current='.'.join(map(str,sys.version_info[:2]))
+    old_compatible=not saved or saved[1]==current
+    if not repair and run('git','status','--porcelain',cwd=checkout,capture=True).strip():
         raise ValueError('Commit or stash local changes and untracked files before upgrading. Private ignored files are preserved.')
     old=run('git','rev-parse','HEAD',cwd=checkout,capture=True).strip()
-    if not args.no_fetch:run('git','fetch','origin',cwd=checkout)
-    target=run('git','rev-parse','--verify',args.ref+'^{commit}',cwd=checkout,capture=True).strip()
-    ancestry=subprocess.run(['git','merge-base','--is-ancestor',old,target],cwd=checkout)
-    if ancestry.returncode:raise ValueError('Target is not a fast-forward upgrade. No installation files were changed.')
-    installer=run('git','show',target+':install.sh',cwd=checkout,capture=True)
+    if repair:
+        target=old
+        installer=(checkout/'install.sh').read_text()
+    else:
+        if not args.no_fetch:run('git','fetch','origin',cwd=checkout)
+        target=run('git','rev-parse','--verify',args.ref+'^{commit}',cwd=checkout,capture=True).strip()
+        ancestry=subprocess.run(['git','merge-base','--is-ancestor',old,target],cwd=checkout)
+        if ancestry.returncode:raise ValueError('Target is not a fast-forward upgrade. No installation files were changed.')
+        installer=run('git','show',target+':install.sh',cwd=checkout,capture=True)
     if 'PLACEKEEPER_SKIP_SYSTEM_PACKAGES' not in installer:
         raise ValueError('Target predates the safe upgrade installer. Select the current branch or use the manual procedure.')
     if not root.is_dir():raise ValueError('Existing data directory not found. Specify --data-root; use install.sh for new installations.')
@@ -115,11 +125,14 @@ def _upgrade(args):
     if was_active:
         deadline=time.monotonic()+args.wait
         while True:
-            current=status(config)
-            if not current.get('running') and not current.get('busy'):break
+            try:current_status=status(config)
+            except (URLError,OSError,ValueError):
+                if repair:break
+                raise ValueError('The current web service is unavailable. Use --repair-environment for a broken Python environment.') from None
+            if not current_status.get('running') and not current_status.get('busy'):break
             if time.monotonic()>=deadline:raise ValueError('A job is still active. Upgrade left the installation unchanged; try again later.')
             time.sleep(1)
-    else:
+    elif not (repair and service.name):
         _,_,address,port=endpoint(config)
         try:
             with socket.create_connection((address,port),timeout=.5):pass
@@ -135,19 +148,21 @@ def _upgrade(args):
     stamp=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     backup=backup_base/(stamp+'-'+old[:8]);backup.mkdir(mode=0o700)
     manifest={'previous_commit':old,'target_commit':target,'checkout':str(checkout),'data_root':str(root),
-              'service':service.name,'was_active':was_active,'status':'preparing'}
+              'service':service.name,'was_active':was_active,'repair_environment':repair,'previous_environment_compatible':old_compatible,'status':'preparing'}
     manifest_path=backup/'upgrade.json'
     def record(state):
         manifest['status']=state;manifest_path.write_text(json.dumps(manifest,indent=2)+'\n');manifest_path.chmod(0o600)
     record('preparing')
+    start_after=was_active or bool(repair and service.name)
     stopped=False;copied=False;moved_venv=False;updated=False;installing=False
     try:
-        if was_active:service.stop();stopped=True
+        if was_active or (repair and service.name):service.stop();stopped=True
         copy_private(root,backup/'data');copied=True
         record('backed_up')
         if (checkout/'.venv').exists():
             shutil.move(str(checkout/'.venv'),str(backup/'venv'));moved_venv=True
-        run('git','merge','--ff-only',target,cwd=checkout);updated=True
+        if not repair:
+            run('git','merge','--ff-only',target,cwd=checkout);updated=True
         environment={**os.environ,'PLACEKEEPER_DATA_DIR':str(root),'PLACEKEEPER_SKIP_SYSTEM_PACKAGES':'1'}
         installing=True
         run('bash','install.sh',cwd=checkout,env=environment)
@@ -156,11 +171,14 @@ def _upgrade(args):
         run(python,'-c','from pathlib import Path; from placekeeper.web.app import Jobs; '
             'import sys; Jobs(Path(sys.argv[1])).status()',str(root),cwd=checkout,env=environment)
         owns_data(root)
-        if was_active:
+        if start_after:
             service.start()
             deadline=time.monotonic()+30
             while True:
-                try:status(config);break
+                try:
+                    ready=status(config)
+                    if ready.get('runtime',{}).get('ready',True) is not True:raise ValueError('Upgraded runtime is not ready')
+                    break
                 except (URLError,OSError,ValueError):
                     if time.monotonic()>=deadline:raise RuntimeError('Upgraded web page did not become ready.')
                     time.sleep(.5)
@@ -175,15 +193,18 @@ def _upgrade(args):
             if moved_venv:shutil.move(str(backup/'venv'),str(checkout/'.venv'))
             if copied:
                 shutil.rmtree(root);copy_private(backup/'data',root)
-            if stopped:service.start()
+            if stopped and was_active and old_compatible:service.start()
         except BaseException as recovery:
             raise RuntimeError('Automatic rollback could not complete. Keep the service stopped and recover from '+str(backup)) from recovery
+        if not old_compatible:
+            record('rollback_requires_environment_repair')
+            raise RuntimeError('Code and data restored, but the previous environment needs the old Python interpreter. Service left stopped. Fix the Python prerequisites and rerun --repair-environment. Backup: '+str(backup))
         try:record('rolled_back')
         except OSError:pass
         print('Upgrade failed; previous code, environment and data restored. Backup: '+str(backup),file=sys.stderr)
         raise
     print('Upgrade complete: '+target[:12]+'\nPrivate rollback backup: '+str(backup))
-    if not was_active:print('Your installation was stopped; start it using your usual command.')
+    if not start_after:print('Your installation was stopped; start it using your usual command.')
     return backup
 
 
@@ -209,6 +230,7 @@ def main():
     parser.add_argument('--checkout',default='.',help='Existing Git checkout (default: current directory)')
     parser.add_argument('--data-root',help='Existing data directory; otherwise use PLACEKEEPER_DATA_DIR, .private, or the current user’s home')
     parser.add_argument('--ref',default='origin/main',help='Target commit/ref; must be a fast-forward')
+    parser.add_argument('--repair-environment',action='store_true',help='Rebuild with current Python without fetching or changing code; restart the selected service')
     parser.add_argument('--no-fetch',action='store_true',help='Use an already fetched local target')
     group=parser.add_mutually_exclusive_group()
     group.add_argument('--service',help='Existing systemd unit name')

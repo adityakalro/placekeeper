@@ -98,7 +98,7 @@ upgrades. Python 3.13 or newer is required before starting.
 5. Restarts an originally active service and checks `/api/status`. Existing health
    warnings are allowed; a provider warning does not make the upgrade fail.
 6. If installation or startup fails, restores the previous code, environment and
-   saved data, then restarts the old service. The backup contains `upgrade.json`
+   saved data, then restarts the old service when its Python version is still compatible. The backup contains `upgrade.json`
    with the previous/target commits and outcome for recovery.
 
 The existing service unit, allowed hosts/networks, credentials, schedules, book
@@ -156,3 +156,37 @@ journals and delivery ledger; that can lose duplicate-protection receipts.
 If an automatic rollback itself cannot complete (for example, storage or service
 control fails), leave the service stopped and recover using those same recorded
 paths and backups. Do not rerun installation against the only copy of your data.
+
+## Repair after a Termux Python update
+
+Termux can replace the shared Python interpreter during package updates. An old
+virtual environment then needs rebuilding, even when its web process is still
+running. The Sync page shows a prominent environment error, disables sync and
+discovery, and includes a repair command. Worker import failures also surface
+as errors instead of being treated as temporary connection failures.
+
+Run as the installation owner from the checkout:
+
+```sh
+bash upgrade.sh --repair-environment --termux-service placekeeper
+```
+
+For older commits, fetch the runner using the bootstrap instructions above and
+run it with `--checkout "$PWD" --repair-environment --termux-service placekeeper`.
+Use the same `--data-root` override as your service, if applicable. Linux users
+can select their existing `--service` and optional `--user-service` instead.
+For a manual installation, stop the process first, omit the service option, and
+start it normally after repair.
+
+Repair backs up the complete private data and old environment, rebuilds the
+current checkout's dependencies with the installed Python, checks startup, and
+starts the explicitly selected service, even if it was stopped. It preserves
+local application edits and does not fetch or change code. No account relinking,
+map recreation, or progress reset is needed. It does not upgrade OS packages;
+if native prerequisites are incompatible, update those separately and retry.
+
+On failure, code and data are restored. If the saved environment requires an older
+Python version, the service stays stopped with an explicit recovery message;
+restoring that environment cannot undo a shared Python update. Keep the private
+backup and fix prerequisites before retrying. Separately installed Python helpers
+such as a hostname advertiser need their own environments repaired.

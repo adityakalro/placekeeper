@@ -1,5 +1,10 @@
 <div class="eyebrow">Reading progress</div><h1>Pick up where<br>you left off.</h1><p class="intro">Bring your reading and listening progress together across your mapped books.</p>
 <section class="card" id="setupNotice" hidden><h2>Connect your services</h2><p class="muted">Connect the readers and book sources you use.</p><a class="primary secondary" href="/setup">Open setup</a></section>
+<section class="card error" id="syncError" role="alert" hidden>
+  <h2>Sync needs attention</h2><p id="syncErrorMessage"></p>
+  <div id="runtimeRepair" hidden><p>On the server, run from the Placekeeper folder:</p><code id="runtimeCommand"></code>
+  <p><a href="https://github.com/adityakalro/placekeeper/blob/main/docs/upgrading.md#repair-after-a-termux-python-update">Repair instructions</a></p></div>
+</section>
 <section class="card">
   <button id="sync" class="primary" disabled>Sync now</button>
   <p class="muted"><span id="schedule">Checking automatic sync…</span> <a href="/setup">Manage in Setup</a></p>
@@ -145,13 +150,18 @@ function render(s){
     }
     if(!health.alerts.length){const item=document.createElement('li');item.textContent='No alerts recorded.';$('healthAlerts').append(item);}
   }
-  if(changed('controls',[s.connected,s.running,s.can_discover,s.running_job,s.phase,s.schedule_enabled,s.discovery_enabled])){
+  const blocked=s.runtime&&s.runtime.ready===false;
+  const syncFailure=s.last&&['error','needs_attention'].includes(s.last.status);
+  const errorMessage=blocked?s.runtime.message:syncFailure?(s.last.message||'The last progress sync failed. Check the results below.') : '';
+  $('syncError').hidden=!errorMessage;$('syncErrorMessage').textContent=errorMessage;
+  $('runtimeRepair').hidden=!blocked;$('runtimeCommand').textContent=blocked?s.runtime.repair_command:'';
+  if(changed('controls',[s.connected,s.running,s.can_discover,s.running_job,s.phase,s.schedule_enabled,s.discovery_enabled,blocked,errorMessage])){
   $('setupNotice').hidden=s.connected;
-  $('sync').disabled=!s.connected||s.running;
-  $('discover').disabled=!s.can_discover||s.running;
+  $('sync').disabled=!s.connected||s.running||Boolean(blocked);
+  $('discover').disabled=!s.can_discover||s.running||Boolean(blocked);
   $('sync').textContent=s.running_job==='progress'?'Syncing…':'Sync now';
   $('discover').textContent=s.running_job==='discovery'?'Finding new books…':'Find new books';
-  $('phase').textContent=s.running?s.phase:s.connected?'Ready when you are.':'Finish setup to start syncing.';
+  $('phase').textContent=s.running?s.phase:errorMessage?'Sync needs attention.':s.connected?'Ready when you are.':'Finish setup to start syncing.';
   $('schedule').textContent=s.schedule_enabled
     ?(s.connected?'Automatic progress sync is on and runs every 30 minutes.':'Automatic progress sync is on and will run every 30 minutes once setup is complete.')
     :'Automatic progress sync is off.';
@@ -236,7 +246,7 @@ function refresh(){
   if(pendingRefresh){refreshAgain=true;return pendingRefresh;}
   pendingRefresh=(async()=>{
     try{const status=await call('/api/status');render(status);pollDelay=status.running?2500:30000;}
-    catch(e){rendered.delete('controls');$('phase').textContent='Could not reach the Pi. Check your home Wi-Fi or WireGuard connection.';}
+    catch(e){rendered.delete('controls');const message='Could not reach Placekeeper. Check the server and your Wi-Fi or WireGuard connection.';$('phase').textContent=message;$('syncError').hidden=false;$('syncErrorMessage').textContent=message;$('runtimeRepair').hidden=true;$('sync').disabled=$('discover').disabled=true;}
     finally{
       pendingRefresh=null;
       const delay=refreshAgain?0:pollDelay;refreshAgain=false;

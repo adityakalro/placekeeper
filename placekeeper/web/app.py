@@ -13,10 +13,11 @@ from urllib.parse import urlsplit
 from time import monotonic, time
 
 from placekeeper.sync.worker import run_worker
+from placekeeper.runtime import environment_issue, executable_stamp
 from placekeeper.monitoring import Monitor, discovery_problem, pending_write
 from placekeeper.sync import book_status
 from placekeeper.web.setup import Connections
-from placekeeper.errors import ReadFailure
+from placekeeper.errors import EnvironmentFailure, ReadFailure
 from placekeeper.storage import default_data_root, onboarding_lock, private_json, state_lock
 
 
@@ -46,6 +47,9 @@ class Jobs:
         self.scheduler_stopped=False
         self.monitor=Monitor(self.root)
         self.next_health=0
+        self.runtime_baseline=executable_stamp()
+        self.runtime_error=None
+        self.last_runtime_issue=object()
 
     def load(self, name, default):
         path=self.root/name
@@ -60,10 +64,20 @@ class Jobs:
         return any(plugin.discover is not None and all(key in plugins for key in plugin.catalog_requires)
                    for plugin in plugins.values())
 
+    def runtime_status(self):
+        issue=environment_issue(baseline=self.runtime_baseline) or self.runtime_error
+        if issue!=self.last_runtime_issue:
+            self.monitor.runtime_issue(issue)
+            self.last_runtime_issue=issue
+        command='bash upgrade.sh --repair-environment'
+        if os.environ.get('PREFIX'):command+=' --termux-service placekeeper'
+        return {'ready':not issue,'message':issue,'repair_command':command}
+
     def status(self):
+        runtime=self.runtime_status()
         books=list(book_status.load(self.root).values())
         services=self.connections.connected()
-        return {'health':self.monitor.snapshot(),
+        return {'health':self.monitor.snapshot(),'runtime':runtime,
                 'books':[book for book in books if not book.get('removed')],
                 'removed_books':[book for book in books if book.get('removed')],
                 'connected':self.connections.ready(services), 'services':self.connections.status(services),
@@ -99,6 +113,7 @@ class Jobs:
             self.lock.release()
 
     def check_health(self):
+        self.runtime_status()
         enabled={'progress':self.schedule_enabled, 'discovery':self.discovery_enabled}
         services=self.connections.connected()
         ready={'progress':self.custom_jobs or self.connections.ready(services),
@@ -194,6 +209,8 @@ class Jobs:
             return False
         try:
             if not self.custom_jobs:
+                runtime=self.runtime_status()
+                if not runtime['ready']:raise ValueError(runtime['message'])
                 if job=='discovery' and not self.discovery_ready():
                     raise ValueError('Connect a book discovery source in Setup.')
                 if job=='progress' and not self.connections.ready():
@@ -225,10 +242,12 @@ class Jobs:
                     failed=bool(failures)
                     retryable=bool(failures) and all(book.get('retryable') is True and book.get('writes',0)==0 for book in failures)
                 result['status']='needs_attention' if failed else 'complete'
-        except Exception:
-            retryable=True
-            result={'status':'error','message':('Book discovery' if discovery else 'Progress sync')
-                    +' could not finish. Check the connection and try again.'}
+                if not failed:self.runtime_error=None
+        except Exception as error:
+            if isinstance(error,EnvironmentFailure):self.runtime_error=str(error)
+            retryable=not isinstance(error,EnvironmentFailure)
+            message=str(error) if isinstance(error,ReadFailure) else ('Book discovery' if discovery else 'Progress sync')+' could not finish. Check the connection and try again.'
+            result={'status':'error','message':message}
         try:
             result.update(started_at=started,finished_at=datetime.now(timezone.utc).isoformat())
             if discovery:

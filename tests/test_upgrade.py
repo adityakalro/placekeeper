@@ -135,3 +135,39 @@ class UpgradeTests(unittest.TestCase):
         self.args.ref=self.old
         with self.assertRaisesRegex(ValueError,'safe upgrade installer'):upgrade(self.args)
         self.assertTrue((self.checkout/'.venv/old-marker').exists())
+
+    def prepare_repair(self):
+        self.git('reset','--hard',self.target)
+        self.args.repair_environment=True
+        (self.checkout/'.venv/pyvenv.cfg').write_text('version = 0.0.1\n')
+
+    def test_repair_rebuilds_current_code_without_touching_local_edits(self):
+        self.prepare_repair();(self.checkout/'version').write_text('my local patch')
+        with self.install() as commands:backup=upgrade(self.args)
+        self.assertEqual(self.git('rev-parse','HEAD').strip(),self.target)
+        self.assertEqual((self.checkout/'version').read_text(),'my local patch')
+        calls=[call.args[:2] for call in commands.call_args_list]
+        self.assertNotIn(('git','fetch'),calls);self.assertNotIn(('git','merge'),calls)
+        saved=json.loads((backup/'upgrade.json').read_text())
+        self.assertTrue(saved['repair_environment']);self.assertFalse(saved['previous_environment_compatible'])
+        for name,value in self.original.items():self.assertEqual((self.root/name).read_bytes(),value)
+
+    def test_repair_starts_named_stopped_service(self):
+        self.prepare_repair();self.args.termux_service='placekeeper'
+        with self.install() as commands:
+            fake=commands.side_effect
+            commands.side_effect=lambda *a,**kw:'' if a[0]=='sv' else fake(*a,**kw)
+            with patch('deploy.upgrade.Service.active',return_value=False),patch('deploy.upgrade.status',return_value={'runtime':{'ready':True}}):upgrade(self.args)
+            self.assertIn(('sv','up','placekeeper'),[call.args for call in commands.call_args_list])
+
+    def test_failed_repair_does_not_restart_incompatible_old_environment(self):
+        from urllib.error import URLError
+        self.prepare_repair();self.args.termux_service='placekeeper'
+        with self.install(fail=True) as commands:
+            fake=commands.side_effect
+            commands.side_effect=lambda *a,**kw:'' if a[0]=='sv' else fake(*a,**kw)
+            with patch('deploy.upgrade.Service.active',return_value=True),patch('deploy.upgrade.status',side_effect=URLError('old server unavailable')):
+                with self.assertRaisesRegex(RuntimeError,'Service left stopped'):upgrade(self.args)
+            self.assertNotIn(('sv','up','placekeeper'),[call.args for call in commands.call_args_list])
+        self.assertEqual((self.checkout/'.venv/pyvenv.cfg').read_text(),'version = 0.0.1\n')
+        for name,value in self.original.items():self.assertEqual((self.root/name).read_bytes(),value)
