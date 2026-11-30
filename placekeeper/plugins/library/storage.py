@@ -25,6 +25,21 @@ def records(root):
     return [json.loads(p.read_text()) for p in sorted(directory.glob('*/metadata.json'))
             if re.fullmatch('[a-f0-9]{32}',p.parent.name)]
 
+def epub_title_author(archive):
+    def xml(name):
+        info=archive.getinfo(name)
+        if info.file_size>2*1024*1024:raise ValueError('EPUB metadata is too large.')
+        raw=archive.read(name)
+        if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():raise ValueError('Unsupported EPUB metadata.')
+        return ET.fromstring(raw)
+    container=xml('META-INF/container.xml')
+    package=next(e.attrib['full-path'] for e in container.iter() if e.tag.endswith('}rootfile'))
+    metadata=xml(package)
+    def field(name):
+        return next((''.join(e.itertext()).strip() for e in metadata.iter() if e.tag=='{http://purl.org/dc/elements/1.1/}'+name),'')
+    return field('title'), field('creator')
+
+
 def save(root, stream, size):
     if not 0<size<=MAX_UPLOAD:raise ValueError('EPUBs must be no larger than 64 MiB.')
     directory=Path(root)/'library';directory.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -43,20 +58,9 @@ def save(root, stream, size):
                 if len({e.filename for e in entries})!=len(entries):raise ValueError('EPUB contains duplicate entries.')
                 if len(entries)>10000 or sum(e.file_size for e in entries)>MAX_EXPANDED:
                     raise ValueError('EPUB contents exceed the library limits.')
-                def xml(name):
-                    info=archive.getinfo(name)
-                    if info.file_size>2*1024*1024:raise ValueError('EPUB metadata is too large.')
-                    raw=archive.read(name)
-                    if b'<!DOCTYPE' in raw.upper() or b'<!ENTITY' in raw.upper():raise ValueError('Unsupported EPUB metadata.')
-                    return ET.fromstring(raw)
                 if archive.getinfo('mimetype').file_size>100:raise ValueError('Invalid EPUB type.')
                 if archive.read('mimetype')!=b'application/epub+zip':raise ValueError('Choose a valid EPUB file.')
-                container=xml('META-INF/container.xml')
-                package=next(e.attrib['full-path'] for e in container.iter() if e.tag.endswith('}rootfile'))
-                metadata=xml(package)
-                def field(name):
-                    return next((''.join(e.itertext()).strip() for e in metadata.iter() if e.tag=='{http://purl.org/dc/elements/1.1/}'+name),'')
-                title=field('title');author=field('creator')
+                title,author=epub_title_author(archive)
                 if not title or len(title)>500:raise ValueError('EPUB needs a valid title.')
         except (BadZipFile,KeyError,StopIteration,ET.ParseError,RuntimeError,NotImplementedError):
             raise ValueError('Choose a valid, unencrypted EPUB file.') from None

@@ -8,7 +8,9 @@ from xml.etree import ElementTree
 import httpx
 
 from placekeeper.errors import ReadFailure
-from placekeeper.plugins.crosspoint.client import crosspoint_progress, read_progress
+from placekeeper.plugins.crosspoint.client import (
+    binary_document, crosspoint_progress, document_catalog, match_document, read_progress,
+)
 from placekeeper.plugins.kindle.progress import (
     kindle_position, read_sidecar, write_position,
 )
@@ -20,6 +22,30 @@ P1 = '/body/DocFragment[1]/body/p[1]/text()[1].0'
 
 
 class ProgressClientTests(unittest.TestCase):
+    def test_crosspoint_metadata_lookup_preserves_legacy_on_ambiguous_match(self):
+        def get(service, url, *, headers, params):
+            if not params:
+                return {'items': [{'title': 'Speaking Bones', 'author': 'Liu, Ken',
+                                   'document': 'legacy'}], 'next': 'page-2'}
+            self.assertEqual(params, {'cursor': 'page-2'})
+            return {'items': [{'title': 'Speaking Bones', 'author': 'Ken Liu',
+                               'document': 'another-copy'}]}
+
+        catalog = document_catalog(get, {})
+        self.assertEqual(match_document(catalog, 'Speaking Bones', 'Ken Liu', 'legacy'), 'legacy')
+        self.assertEqual(match_document(catalog, 'Speaking Bones', 'Another Author', 'fallback'),
+                         'fallback')
+
+        epub = Path(__file__).parent / 'fixtures' / 'Placekeeper Progress Test.epub'
+        metadata = {'title': 'Speaking Bones', 'author': 'Ken Liu', 'document': binary_document(epub)}
+        def with_exact(service, url, *, headers, params):
+            return {'items': [metadata, {'title': 'Speaking Bones', 'author': 'Ken Liu',
+                                         'document': 'legacy'}]}
+
+        catalog = document_catalog(with_exact, {})
+        self.assertEqual(match_document(catalog, 'Speaking Bones', 'Ken Liu', 'legacy', epub),
+                         metadata['document'])
+
     def test_libby_rejects_malformed_data_without_exposing_the_response(self):
         for payload in (b'not JSON: private content',b'[]'):
             with tempfile.TemporaryDirectory() as directory:

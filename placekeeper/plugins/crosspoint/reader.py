@@ -2,6 +2,8 @@
 from contextlib import ExitStack, contextmanager
 from functools import cache
 import json
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile, ZipFile
 
 import httpx
 
@@ -9,7 +11,9 @@ from placekeeper.errors import MissingProgress
 from placekeeper.mapping.text import epub_position_details
 from placekeeper.plugins.contracts import Observation
 from placekeeper.plugins.transport import check_write, json_reader
-from .client import crosspoint_progress, is_own_progress, read_progress, write_progress
+from placekeeper.plugins.library.storage import epub_title_author
+from .client import (crosspoint_progress, document_catalog, is_own_progress,
+                     match_document, read_progress, write_progress)
 
 
 class CrossPointReader:
@@ -18,9 +22,17 @@ class CrossPointReader:
     def __init__(self, client, headers, document, epub, coordinates):
         self.client, self.headers, self.document = client, headers, document
         self.epub, self.coordinates = epub, coordinates
+        self.resolve_document = None
         self.get = json_reader(client, missing_status=404)
 
     def read(self, hint):
+        if self.resolve_document is not None:
+            pending = hint.get('pending')
+            if pending:
+                self.document = pending['before'].get('document', self.document)
+            else:
+                self.document = self.resolve_document()
+            self.resolve_document = None
         data = read_progress(self.get, self.headers, self.document)
         if not data:
             raise MissingProgress('X4 has no saved position for this book.')
@@ -33,7 +45,7 @@ class CrossPointReader:
         own = is_own_progress(data.get('device_id'), data.get('device'))
         anchor = self.coordinates.at_or_after(native)
         return Observation(native, anchor, stamp, own=own,
-                           fraction=anchor/max(1, len(self.coordinates)-1))
+                           fraction=anchor/max(1, len(self.coordinates)-1), document=self.document)
 
     def equivalent(self, first, second):
         return first == second
@@ -56,6 +68,11 @@ def reader_session(root):
             client = stack.enter_context(httpx.Client(timeout=20, follow_redirects=False))
             return client, headers
 
+        @cache
+        def catalog():
+            client, headers = connect()
+            return document_catalog(json_reader(client, missing_status=404), headers)
+
         @contextmanager
         def reader(root, book):
             binding = book.bindings.get('crosspoint')
@@ -64,7 +81,18 @@ def reader_session(root):
                 return
             coordinates = book.coordinates
             client, headers = connect()
-            yield CrossPointReader(client, headers, binding, book.epub, coordinates)
+            opened = CrossPointReader(client, headers, binding, book.epub, coordinates)
+
+            def resolve():
+                try:
+                    with ZipFile(book.epub) as archive:
+                        title, author = epub_title_author(archive)
+                except (BadZipFile, KeyError, OSError, ParseError, StopIteration, ValueError):
+                    return binding
+                return match_document(catalog(), title, author, binding, book.epub) if title and author else binding
+
+            opened.resolve_document = resolve
+            yield opened
 
         yield reader
 

@@ -115,6 +115,13 @@ moving data to a different machine. No automatic data relocation is attempted.
 
 ## What changes for older installations
 
+- CrossPoint matches a book by its EPUB title and author when the server has one
+  matching record. If multiple records match, it prefers a matching file-content
+  hash for the verified EPUB. Otherwise it uses the existing filename binding. Existing progress journals stay in place and an interrupted
+  write is still checked against its original CrossPoint record. On the reader,
+  enable sending document metadata and use manual Sync Progress to upload a text
+  position for any file currently sending percentage-only progress.
+
 - Readest is optional. Its saved grants, downloaded EPUBs and existing maps keep
   working. You can start uploading EPUBs to the local library without relinking.
 - New local-library filenames include an edition suffix. Do not rename existing

@@ -116,10 +116,15 @@ class OnboardingTests(unittest.TestCase):
             catalogs.wait(timeout=3)
             return list(self.source.items)
         def crosspoint(request):
+            if request.url.path == '/api/v1/documents':
+                return httpx.Response(200, json={'items': [
+                    {'title': TITLE, 'author': 'Placekeeper', 'document': 'metadata-document'},
+                ]})
             order.append('x4')
             x4_requests.wait(timeout=3)
             self.assertEqual(request.method, 'GET')
             document = request.url.path.rsplit('/', 1)[1]
+            self.assertNotEqual(document, md5((TITLE + '.epub').encode()).hexdigest())
             if document == md5((missing_title + '.epub').encode()).hexdigest():
                 return httpx.Response(404)
             return httpx.Response(200,json={'document':document,'progress':'saved'})

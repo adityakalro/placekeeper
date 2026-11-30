@@ -39,7 +39,10 @@ def observe(readers, state, pool, mapping_skips):
 
 
 def receipt(observation):
-    return {'position': observation.native, 'stamp': observation.stamp}
+    saved = {'position': observation.native, 'stamp': observation.stamp}
+    if observation.document is not None:
+        saved['document'] = observation.document
+    return saved
 
 
 def reconcile(state, observations):

@@ -4,7 +4,8 @@ from placekeeper.errors import UnsupportedMapping
 
 def receipt_matches(observation, receipt):
     return (receipt and receipt['position'] == observation.native
-            and receipt['stamp'] == observation.stamp)
+            and receipt['stamp'] == observation.stamp
+            and receipt.get('document', observation.document) == observation.document)
 
 
 def choose_source(observations, receipts):

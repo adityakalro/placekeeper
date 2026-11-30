@@ -10,7 +10,7 @@ import unicodedata
 import httpx
 
 from placekeeper.errors import MissingProgress
-from placekeeper.plugins.crosspoint.client import read_progress
+from placekeeper.plugins.crosspoint.client import document_catalog, match_document, read_progress
 from placekeeper.plugins.libby.client import Libby
 from placekeeper.plugins.transport import json_reader
 
@@ -72,9 +72,12 @@ def x4_loans(root, books, loans):
     with httpx.Client(timeout=20, follow_redirects=False) as client, ThreadPoolExecutor(max_workers=3) as pool:
         get = json_reader(client, missing_status=404)
 
+        catalog = document_catalog(get, headers) if candidates else {}
+
         def has_progress(book):
             filename = book.get('filename',book['title'] + '.epub')
-            document = md5(filename.encode()).hexdigest()
+            fallback = md5(filename.encode()).hexdigest()
+            document = match_document(catalog, book['title'], book.get('author'), fallback)
             try:
                 progress = read_progress(get, headers, document)
             except MissingProgress:

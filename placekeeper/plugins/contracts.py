@@ -42,6 +42,7 @@ class Observation:
     precision_seconds: float = 0
     own: bool = False
     fraction: float | None = None
+    document: str | None = None
 
 
 class Reader(Protocol):

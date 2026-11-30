@@ -2,10 +2,11 @@
 import hashlib
 import re
 import time
+import unicodedata
 
 import httpx
 
-from placekeeper.errors import ReadFailure
+from placekeeper.errors import MissingProgress, ReadFailure
 
 SERVER = 'https://sync.crosspointreader.com'
 DEVICE_ID = 'placekeeper-manual'
@@ -26,6 +27,69 @@ def crosspoint_progress(data, document):
         raise ReadFailure('CrossPoint has no supported text XPointer')
     # Percentage and timestamps are diagnostic only, never position authority.
     return xpath
+
+
+def metadata_key(title, author):
+    def words(value):
+        if isinstance(value, str):
+            return tuple(re.findall(r'[^\W_]+', unicodedata.normalize('NFKC', value).casefold()))
+        return ()
+
+    return words(title), tuple(sorted(words(author)))
+
+
+def document_catalog(get, headers):
+    documents = {}
+    cursors = set()
+    params = {}
+    while True:
+        try:
+            page = get('CrossPoint', f'{SERVER}/api/v1/documents', headers=headers, params=params)
+        except (MissingProgress, ReadFailure):
+            return {}
+        items = page.get('items')
+        if not isinstance(items, list):
+            return {}
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            key = metadata_key(item.get('title'), item.get('author'))
+            document = item.get('document')
+            if all(key) and isinstance(document, str) and re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}', document):
+                documents.setdefault(key, set()).add(document)
+        cursor = page.get('next')
+        if not cursor:
+            return documents
+        if not isinstance(cursor, str) or cursor in cursors:
+            return {}
+        cursors.add(cursor)
+        params = {'cursor': cursor}
+
+
+def binary_document(epub):
+    digest = hashlib.md5()
+    with epub.open('rb') as stream:
+        for offset in (0, *(1024 << (2 * i) for i in range(11))):
+            stream.seek(offset)
+            block = stream.read(1024)
+            if not block:
+                break
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def match_document(catalog, title, author, fallback, epub=None):
+    matches = catalog.get(metadata_key(title, author), ())
+    if len(matches) == 1:
+        return next(iter(matches))
+    if len(matches) > 1 and epub is not None:
+        try:
+            exact = binary_document(epub)
+        except OSError:
+            return fallback
+        if exact in matches:
+            return exact
+    return fallback
 
 
 def read_progress(get, headers, document):
