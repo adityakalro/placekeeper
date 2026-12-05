@@ -6,7 +6,7 @@ import unicodedata
 
 import httpx
 
-from placekeeper.errors import MissingProgress, ReadFailure
+from placekeeper.errors import MissingProgress, ReadFailure, UnsupportedMapping
 
 SERVER = 'https://sync.crosspointreader.com'
 DEVICE_ID = 'placekeeper-manual'
@@ -42,18 +42,19 @@ def document_catalog(get, headers):
     documents = {}
     cursors = set()
     params = {}
-    while True:
+    # Keep a broken cursor or unexpectedly large catalog from tying up a job.
+    for _ in range(20):
         try:
             page = get('CrossPoint', f'{SERVER}/api/v1/documents', headers=headers, params=params)
         except (MissingProgress, ReadFailure):
             return {}
         items = page.get('items')
-        if not isinstance(items, list):
+        if not isinstance(items, list) or len(items) > 500:
             return {}
         for item in items:
             if not isinstance(item, dict):
                 continue
-            key = metadata_key(item.get('title'), item.get('author'))
+            key = metadata_key(item.get('title'), item.get('author') or item.get('authors'))
             document = item.get('document')
             if all(key) and isinstance(document, str) and re.fullmatch(r'[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}', document):
                 documents.setdefault(key, set()).add(document)
@@ -64,6 +65,7 @@ def document_catalog(get, headers):
             return {}
         cursors.add(cursor)
         params = {'cursor': cursor}
+    return {}
 
 
 def binary_document(epub):
@@ -86,9 +88,11 @@ def match_document(catalog, title, author, fallback, epub=None):
         try:
             exact = binary_document(epub)
         except OSError:
-            return fallback
+            exact = None
         if exact in matches:
             return exact
+    if len(matches) > 1 and fallback not in matches:
+        raise UnsupportedMapping('Several X4 copies match this title and author. Keep one copy or restore the mapped filename, then run Sync Progress on the X4.')
     return fallback
 
 

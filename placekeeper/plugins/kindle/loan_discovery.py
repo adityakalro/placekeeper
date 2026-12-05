@@ -9,7 +9,7 @@ import unicodedata
 
 import httpx
 
-from placekeeper.errors import MissingProgress
+from placekeeper.errors import MissingProgress, UnsupportedMapping
 from placekeeper.plugins.crosspoint.client import document_catalog, match_document, read_progress
 from placekeeper.plugins.libby.client import Libby
 from placekeeper.plugins.transport import json_reader
@@ -77,10 +77,10 @@ def x4_loans(root, books, loans):
         def has_progress(book):
             filename = book.get('filename',book['title'] + '.epub')
             fallback = md5(filename.encode()).hexdigest()
-            document = match_document(catalog, book['title'], book.get('author'), fallback)
             try:
+                document = match_document(catalog, book['title'], book.get('author'), fallback)
                 progress = read_progress(get, headers, document)
-            except MissingProgress:
+            except (MissingProgress, UnsupportedMapping):
                 return False
             return progress.get('document') == document and bool(progress.get('progress'))
 

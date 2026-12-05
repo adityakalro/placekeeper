@@ -19,7 +19,7 @@ def setup(root, pending, action, data):
 
 
 PLUGIN = Plugin('crosspoint', 'CrossPoint', (FILE,),
-    'Use the sync account configured on your X4. Placekeeper saves the sign-in key.',
+    'Use the sync account configured on your X4. Enable Send Metadata and sync each book once for title/author matching; filename matching remains available for older readers. Placekeeper saves the sign-in key.',
     actions=({'id': 'start', 'label': 'Connect CrossPoint',
               'fields': [{'name': 'username', 'label': 'Sync username'},
                          {'name': 'password', 'label': 'Sync password', 'type': 'password'}]},),

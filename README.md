@@ -68,7 +68,7 @@ Once Setup says **Ready to sync**, return to the **Sync** page. The credentials 
 ## 4. Sync your first book
 
 1. Send the EPUB to Kindle with **Add to your library** enabled. Upload the same edition using **Upload book** on the Placekeeper Sync page.
-2. Open the personal document on Kindle, turn a page, and sync Kindle. If you use an X4, add Placekeeper’s `/opds` catalog in the X4 OPDS settings, download the EPUB, keep its provided filename, use filename-based document matching, and run **Sync Progress** in the book. If you use Libby, open the matching audiobook loan, listen briefly, and sync your shelf.
+2. Open the personal document on Kindle, turn a page, and sync Kindle. If you use an X4, add Placekeeper’s `/opds` catalog in the X4 OPDS settings, download the EPUB, enable **Send Metadata** in its sync settings, and run **Sync Progress** in the book. Keeping the supplied filename and filename-based matching also supports the legacy fallback. If you use Libby, open the matching audiobook loan, listen briefly, and sync your shelf.
 3. In Placekeeper, click **Find new books** to discover the book and build its map. A long book can take a minute or more on a small Pi. When discovery finishes, click **Sync now** to transfer progress. Each job shows its own result.
 4. On the destination, use **Sync Progress** on X4, **Sync to Furthest Page Read** on Kindle, or **Shelf → Actions → Synchronize Shelf** in Libby. Open the book or audiobook to pick up the saved position.
 
@@ -76,7 +76,7 @@ For future handoffs, sync the device you were using before clicking **Sync now**
 
 ## How Find new books selects titles
 
-With Libby and CrossPoint connected, Placekeeper starts with active Libby audiobook loans. It matches the title and author to the EPUB library catalog and checks for a saved X4 position using the EPUB filename. Then it checks the Kindle library for a matching personal document or Kindle store book. Run **Sync Progress** on the X4 once for a book to make it discoverable. Keep the downloaded filename and use filename matching on the X4.
+With Libby and CrossPoint connected, Placekeeper starts with active Libby audiobook loans. It matches the title and author to the EPUB library catalog and checks for a saved X4 position by matching the EPUB title and author to CrossPoint’s document metadata, falling back to the mapped filename ID when metadata is unavailable. Then it checks the Kindle library for a matching personal document or Kindle store book. Run **Sync Progress** on the X4 once for a book to make it discoverable. Enable **Send Metadata** on the X4; keeping the downloaded filename preserves compatibility with older firmware and servers.
 
 Discovery includes titles available to a pair of readers. Kindle–X4 and Kindle–Libby use the Kindle edition map. X4–Libby can use an uploaded EPUB directly when Kindle is absent or its edition cannot be mapped. The results also show Kindle mapping failures for review. When both copies map to the same EPUB, the verified personal document takes precedence. For Store editions, Placekeeper downloads chapter and location data using the connected Kindle device and a compatible Amazon voucher. If Amazon denies delivery or the chapter sequences disagree, the Store copy stays out of progress sync. If a mapped book is missing from Libby or the X4, the other two readers can still sync when both have saved positions.
 
@@ -92,7 +92,7 @@ An interrupted write may need a check on the destination. Run `.venv/bin/python 
 
 
 - **Waiting for an EPUB:** Upload the matching edition to Placekeeper and the Kindle copy is in your Send to Kindle library.
-- **Missing X4 progress:** Check the filename and matching mode, then open the book on the X4 and select **Sync Progress**.
+- **Missing X4 progress:** Enable **Send Metadata**, then open the book on the X4 and select **Sync Progress**. For older firmware or servers, keep the mapped filename and filename matching mode. Duplicate metadata matches require a matching file hash or known filename binding; otherwise Placekeeper asks you to resolve the copies.
 - **Libby title or chapters could not be matched:** Check that the active loan is the same book and author. Audio sync needs a compatible chapter sequence.
 - **Connection failed:** Check **Setup**, your network, and your device’s cloud sync. The providers’ unofficial endpoints may change.
 
@@ -106,7 +106,7 @@ The page runs this step on demand. A separate `python -m placekeeper.sync.onboar
 
 Titles narrow candidate EPUBs; metadata alone never establishes a match. Identical normalized reading text is verified in full and mapped by character index, followed by at least 95% of 40 coordinate round trips. Differing text uses distributed context checks and may qualify for the approximate chapter fallback. Quarantined books are retried when the catalog changes. Title metadata with no plausible candidate waits instead of bulk-downloading unrelated documents.
 
-The X4 identity adapter currently assumes the confirmed filename-MD5 mode and the provided download filename (legacy Readest downloads use `Title.epub`). Renaming the X4 file or changing its hash mode requires another identity adapter.
+The X4 identity adapter reads CrossPoint’s document catalog once per progress job and matches normalized EPUB title and author. A unique match supplies the server document ID regardless of filename or hash mode. Duplicate matches use a verified EPUB partial-binary hash or an existing matching filename binding; unresolved duplicates are reported instead of guessed. Missing metadata or an older server retains the filename-MD5 fallback (legacy Readest downloads use `Title.epub`). Interrupted writes remain pinned to their original document ID. Title/author matching identifies the record; it does not replace edition validation or the position map.
 
 Private output:
 
@@ -222,8 +222,9 @@ Uploads stream to disk; expanded archives are limited to 256 MiB and 10,000 entr
 Identical uploads reuse the same library entry. Uploads do not change reading positions.
 
 Add `http://<your-pi-address>:8780/opds` under your X4's **OPDS Servers** settings.
-Open its OPDS browser and download the book. Keep the supplied filename and enable
-filename-based document matching, then open the book and choose **Sync Progress**.
+Open its OPDS browser and download the book. Enable **Send Metadata**, then open
+the book and choose **Sync Progress**. Keep the supplied filename and filename-based
+matching if you need compatibility with older firmware or servers.
 Select **Find new books** in Placekeeper to build the matches and maps.
 The catalog shows a short edition suffix to preserve a stable filename; title and author
 inside the EPUB stay unchanged. The X4 must be able to reach the Pi; normally use its LAN address while at home.
@@ -233,7 +234,9 @@ The OPDS feed and EPUB downloads use the same private-network restrictions as th
 Kindle personal documents still need to be sent through Send to Kindle separately.
 Existing Readest connections and maps continue to work; disconnecting Readest does
 not delete uploaded EPUBs. For existing X4 books, downloading an uploaded copy with
-its new filename creates a separate X4 progress identity, so sync the new copy once.
+its new filename can create a separate X4 progress identity, so sync the new copy
+once. If multiple copies have the same metadata, keep only the intended copy or
+retain the mapped filename so Placekeeper can disambiguate them.
 
 ### Send an uploaded EPUB to Kindle
 

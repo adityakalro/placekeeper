@@ -117,7 +117,10 @@ moving data to a different machine. No automatic data relocation is attempted.
 
 - CrossPoint matches a book by its EPUB title and author when the server has one
   matching record. If multiple records match, it prefers a matching file-content
-  hash for the verified EPUB. Otherwise it uses the existing filename binding. Existing progress journals stay in place and an interrupted
+  hash for the verified EPUB or a known matching filename binding. An unresolved
+  duplicate is reported for review; Placekeeper does not choose an arbitrary copy.
+  If metadata is absent or the server lacks the metadata API, the existing filename
+  binding remains usable. Existing progress journals stay in place and an interrupted
   write is still checked against its original CrossPoint record. On the reader,
   enable sending document metadata and use manual Sync Progress to upload a text
   position for any file currently sending percentage-only progress.
