@@ -9,9 +9,9 @@ from unittest.mock import patch
 import httpx
 
 from placekeeper.errors import MissingProgress, UnsupportedMapping
-from placekeeper.mapping.text import epub_index
+from placekeeper.mapping.text import epub_index, epub_position_details
 from placekeeper.plugins.contracts import Book
-from placekeeper.plugins.crosspoint.client import document_catalog, match_document
+from placekeeper.plugins.crosspoint.client import binary_document, document_catalog, match_document
 from placekeeper.plugins.crosspoint.reader import reader_session
 from placekeeper.storage import private_json
 from placekeeper.sync.engine import execute
@@ -89,13 +89,72 @@ class MetadataReaderTests(unittest.TestCase):
                 saved['writes'].append(value)
                 saved['position'] = value['progress']
                 return httpx.Response(200, json={'document': document})
+            if request.url.path == '/syncs/progress/'+binary_document(EPUB) and document != binary_document(EPUB):
+                if 'sleep' in saved:
+                    return httpx.Response(200, json={'document': binary_document(EPUB),
+                        'progress': 'crosspoint-autopush', 'percentage': saved['sleep'],
+                        'timestamp': 2000000000})
+                return httpx.Response(404)
             self.assertEqual(request.url.path, '/syncs/progress/'+document)
             saved['reads'].append(document)
             return httpx.Response(200, json={'document': document, 'progress': saved['position'],
-                                           'device': 'CrossPoint', 'timestamp': 1234567890})
+                                           'percentage': saved.get('percentage'),
+                                           'device': 'CrossPoint', 'timestamp': saved.get('stamp', 1234567890)})
         client = httpx.Client(transport=httpx.MockTransport(respond))
         with patch('placekeeper.plugins.crosspoint.reader.httpx.Client', return_value=client):
             yield saved
+
+    def test_secondary_sleep_record_and_primary_write_destination(self):
+        with self.remote(start=200) as remote, reader_session(self.root) as factory, factory(self.root, self.book) as x4:
+            kindle, readest = Reader(100), Reader(100)
+            readers = {'crosspoint': x4, 'kindle': kindle, 'readest': readest}
+            state = {'receipts': {}}
+            journal = self.root/'journal.json'
+            remote['sleep'] = epub_position_details(EPUB, self.coordinates[800])['percentage']
+            result = execute(readers, state, journal)
+            self.assertEqual(result['outcomes'], {'kindle': 'verified', 'readest': 'verified'})
+            self.assertAlmostEqual(kindle.position, 800, delta=2)
+            self.assertEqual(kindle.position, readest.position)
+            self.assertFalse(remote['writes'])
+            remote['sleep'] = 0
+            self.assertEqual(x4.read({}).anchor, 200)
+            self.assertEqual(execute(readers, state, journal)['writes'], 0)
+            kindle.position = 900
+            result = execute(readers, state, journal)
+            self.assertEqual(result['outcomes']['crosspoint'], 'verified')
+            self.assertEqual(len(remote['writes']), 1)
+            self.assertEqual(remote['writes'][0]['document'], 'renamed-id')
+            self.assertEqual(remote['writes'][0]['progress'], self.coordinates[900])
+
+    def test_sleep_upload_advances_two_readers_and_late_upload_cannot_rewind_them(self):
+        kindle, readest = Reader(100), Reader(200)
+        journal = self.root/'journal.json'
+        fraction = epub_position_details(EPUB, self.coordinates[800])['percentage']
+        with self.remote() as remote, reader_session(self.root) as factory, factory(self.root, self.book) as x4:
+            remote.update(position='crosspoint-autopush', percentage=round(fraction, 4))
+            readers = {'crosspoint': x4, 'kindle': kindle, 'readest': readest}
+            result = execute(readers, {'receipts': {}}, journal)
+            self.assertEqual(result['source'], 'crosspoint')
+            self.assertEqual(result['outcomes'], {'kindle': 'verified', 'readest': 'verified'})
+            anchor = kindle.position
+            self.assertAlmostEqual(anchor, 800, delta=3)
+            self.assertEqual(readest.position, anchor)
+            self.assertEqual(remote['writes'], [])
+
+            # An older sleep session arrives last, with a newer server timestamp.
+            remote.update(percentage=0, stamp=1234567999)
+            result = execute(readers, json.loads(journal.read_text()), journal)
+            self.assertEqual(result['status'], 'in_sync')
+            self.assertEqual(result['writes'], 0)
+            self.assertEqual((kindle.writes, readest.writes), ([anchor], [anchor]))
+
+    def test_invalid_sleep_percentage_skips_only_x4(self):
+        with self.remote() as remote, reader_session(self.root) as factory, factory(self.root, self.book) as x4:
+            remote.update(position='crosspoint-autopush', percentage=42)
+            result = execute({'crosspoint': x4, 'kindle': Reader(800), 'readest': Reader(200)},
+                             {'receipts': {}}, self.root/'journal.json')
+            self.assertIn('crosspoint', result['skipped_readers'])
+            self.assertEqual(result['outcomes'], {'readest': 'verified'})
 
     def test_renamed_file_syncs_both_directions_with_the_same_metadata_id(self):
         for source in ('x4', 'kindle'):
@@ -160,7 +219,7 @@ class MetadataReaderTests(unittest.TestCase):
             return httpx.Response(200, json={'document': 'unique-id', 'progress': 'saved'})
         client = httpx.Client(transport=httpx.MockTransport(respond))
         with patch('placekeeper.plugins.kindle.loan_discovery.httpx.Client', return_value=client):
-            self.assertEqual(x4_loans(self.root, books, loans), [books[1]])
+            self.assertEqual(x4_loans(self.root, books, loans, None), [books[1]])
         self.assertEqual(reads, ['/syncs/progress/unique-id'])
 
 

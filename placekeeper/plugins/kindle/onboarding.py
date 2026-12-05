@@ -279,7 +279,7 @@ class Onboarder:
                     loans = pool.submit(active_loans, loan_root)
                     books = self.source.books()
                     try:
-                        x4_books = x4_loans(loan_root, books, loans.result())
+                        x4_books = x4_loans(loan_root, books, loans.result(), self.source)
                     except (ReadFailure, httpx.HTTPError, OSError, ValueError, KeyError, TypeError):
                         loan_check_failed = True
             previous = self.state.get('amazon', {})
@@ -377,7 +377,8 @@ class Onboarder:
             report['loan_check_failed'] = loan_check_failed
             report['matches'] = [
                 {'title': documents[doc]['title'], 'kind': documents[doc].get('kind', 'PDOC'),
-                 'status': 'ready' if doc in ready else job['status']}
+                 'status': 'ready' if doc in ready else job['status'],
+                 **({'epub_sha256': job['files']['epub']['sha256']} if job.get('files', {}).get('epub') else {})}
                 for doc, job in self.state['jobs'].items()
                 if doc in documents and job['status'] not in ('waiting_for_epub', 'removed')
             ]

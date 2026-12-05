@@ -327,7 +327,8 @@ class PluginEngineTests(unittest.TestCase):
                 with registry[service].reader_session(self.root) as open_reader:
                     client = None
                     for name in ('first', 'second', 'third'):
-                        book = Book(name, name, 'map', {service: name}, self.root/'book.epub', Mock())
+                        epub = Path(__file__).parent/'fixtures/Placekeeper Progress Test.epub'
+                        book = Book(name, name, 'map', {service: name}, epub, Mock())
                         with open_reader(self.root, book) as reader:
                             if client is None:
                                 client = reader.client

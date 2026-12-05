@@ -6,11 +6,12 @@ from hashlib import md5
 import json
 import re
 import unicodedata
+from tempfile import TemporaryDirectory
 
 import httpx
 
 from placekeeper.errors import MissingProgress, UnsupportedMapping
-from placekeeper.plugins.crosspoint.client import document_catalog, match_document, read_progress
+from placekeeper.plugins.crosspoint.client import binary_document, document_catalog, match_document, read_progress
 from placekeeper.plugins.libby.client import Libby
 from placekeeper.plugins.transport import json_reader
 
@@ -53,7 +54,7 @@ def active_loans(root):
         return libby.audiobook_loans()
 
 
-def x4_loans(root, books, loans):
+def x4_loans(root, books, loans, source):
     if not loans:
         return []
     credentials = json.loads((root/'crosspoint-auth.json').read_text())
@@ -79,10 +80,29 @@ def x4_loans(root, books, loans):
             fallback = md5(filename.encode()).hexdigest()
             try:
                 document = match_document(catalog, book['title'], book.get('author'), fallback)
-                progress = read_progress(get, headers, document)
-            except (MissingProgress, UnsupportedMapping):
+            except UnsupportedMapping:
                 return False
-            return progress.get('document') == document and bool(progress.get('progress'))
+
+            def saved(key):
+                try:
+                    return read_progress(get, headers, key)
+                except MissingProgress:
+                    return {}
+
+            progress = saved(document)
+            if progress.get('document') == document and progress.get('progress'):
+                return True
+
+            # Local uploads resolve directly. Remote-only EPUBs are staged for hashing.
+            with TemporaryDirectory() as directory:
+                secondary = binary_document(source.download(book, directory))
+            if secondary == document:
+                return False
+            sleep = saved(secondary)
+            fraction = sleep.get('percentage')
+            return (sleep.get('document') == secondary
+                    and sleep.get('progress') == 'crosspoint-autopush'
+                    and type(fraction) in (int, float) and 0 <= fraction <= 1)
 
         return [book for book, found in zip(candidates.values(), pool.map(has_progress, candidates.values()))
                 if found]

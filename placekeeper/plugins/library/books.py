@@ -21,7 +21,7 @@ def discover(root, connected):
     with closing(LibrarySource(root)) as source:
         catalog = source.books()
         loans = active_loans(root)
-        shared = x4_loans(root, catalog, loans)
+        shared = x4_loans(root, catalog, loans, source)
         index = MetadataIndex(loans, loan_authors)
         entries = []
         for book in shared:
@@ -40,7 +40,7 @@ def discover(root, connected):
                             'libby': matches[0]})
     private_json(root/'reader-books.json', {'books': entries})
     return {'matches': [{'title': item['title'], 'status': 'ready',
-                         'services': ['crosspoint', 'libby']} for item in entries]}
+                         'epub_sha256': item['sha256'], 'services': ['crosspoint', 'libby']} for item in entries]}
 
 
 def books(root):

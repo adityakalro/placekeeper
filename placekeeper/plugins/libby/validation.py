@@ -49,6 +49,7 @@ def validate_books(root, profiles):
                 results.append({'title': title, 'status': 'audio_mapping_required'})
             except (ReadFailure, OSError):
                 results.append({'title': title, 'status': 'audio_unavailable'})
+            results[-1]['epub_sha256'] = profile['files']['epub']['sha256']
     return results
 
 

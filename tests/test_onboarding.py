@@ -1,3 +1,4 @@
+from placekeeper.storage import file_sha256 as file_hash
 import contextlib
 import gc
 from hashlib import md5
@@ -19,6 +20,7 @@ from placekeeper.plugins.kindle.onboarding import Onboarder
 from placekeeper.plugins.kindle.store_mapping import StoreDeliveryDenied
 from placekeeper.plugins.kindle.profiles import load_profile
 from placekeeper.storage import private_json
+from placekeeper.plugins.crosspoint.client import binary_document
 from placekeeper.mapping.text import epub_index
 from placekeeper.errors import ReadFailure
 
@@ -120,6 +122,8 @@ class OnboardingTests(unittest.TestCase):
                 return httpx.Response(200, json={'items': [
                     {'title': TITLE, 'author': 'Placekeeper', 'document': 'metadata-document'},
                 ]})
+            if request.url.path.endswith(binary_document(Path(__file__).parent/'fixtures/Placekeeper Progress Test.epub')):
+                return httpx.Response(404)
             order.append('x4')
             x4_requests.wait(timeout=3)
             self.assertEqual(request.method, 'GET')
@@ -143,7 +147,7 @@ class OnboardingTests(unittest.TestCase):
         self.assertCountEqual(report['matches'],[
             {'title':store_title,'kind':'EBOK','status':'retry'},
             {'title':missing_title,'kind':'EBOK','status':'retry'},
-            {'title':TITLE,'kind':'PDOC','status':'ready'},
+            {'title':TITLE,'kind':'PDOC','status':'ready','epub_sha256':file_hash(Path(__file__).parent/'fixtures/Placekeeper Progress Test.epub')},
         ])
         self.assertEqual(self.downloads,1)
         registry=json.loads((self.root/'ready-profiles.json').read_text())
@@ -163,7 +167,7 @@ class OnboardingTests(unittest.TestCase):
         with patch('placekeeper.plugins.kindle.loan_discovery.Libby') as libby:
             libby.return_value.audiobook_loans.return_value=[]
             report=engine.run_once(self.root)
-        self.assertEqual(report['matches'], [{'title': TITLE, 'kind': 'PDOC', 'status': 'ready'}])
+        self.assertEqual(report['matches'], [{'title': TITLE, 'kind': 'PDOC', 'status': 'ready', 'epub_sha256': file_hash(Path(__file__).parent/'fixtures/Placekeeper Progress Test.epub')}])
         registry=json.loads((self.root/'ready-profiles.json').read_text())
         self.assertEqual([entry['document'] for entry in registry['profiles']],[DOC])
 

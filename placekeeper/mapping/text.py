@@ -199,6 +199,36 @@ firmware that has not built a pagination cache for the destination chapter.
             'percentage_method': 'EPUB spine XHTML byte weights and chapter visible-text fraction; fallback only'}
 
 
+def anchor_from_percentage(path, coordinates, fraction):
+    """Estimate a readable anchor using the same spine weights as epub_position_details."""
+    if not coordinates:
+        raise ValueError('EPUB has no readable text')
+    if fraction == 1:
+        return len(coordinates) - 1
+    with ZipFile(path) as archive:
+        _, _, _, spine = package(archive)
+        sizes = [archive.getinfo(href).file_size for href in spine]
+        remaining = fraction * sum(sizes)
+        for fragment, (href, size) in enumerate(zip(spine, sizes), 1):
+            if remaining >= size:
+                remaining -= size
+                continue
+            chapter = body(archive, href)
+            prefix = f'/body/DocFragment[{fragment}]/body'
+            length = sum(len(text) for _, text in text_runs(chapter, prefix))
+            offset = int(remaining / size * length)
+            for xpath, text in text_runs(chapter, prefix):
+                if offset < len(text) and xpath in coordinates.nodes:
+                    low, high = coordinates.nodes[xpath]
+                    index = bisect_left(coordinates.values, offset, low, high)
+                    if index < high:
+                        return index
+                offset = max(0, offset - len(text))
+            # A blank chapter or trailing whitespace maps to the next readable run.
+            remaining = 0
+    return len(coordinates) - 1
+
+
 class Mapper:
     def __init__(self, epub, content, locations, *, epub_text=None, kfx_text=None):
         self.epub = epub_index(epub) if epub_text is None else epub_text

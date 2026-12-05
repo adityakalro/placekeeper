@@ -9,6 +9,29 @@ from placekeeper.sync import book_status
 from placekeeper.sync.engine import sync_book
 
 
+def combined_matches(matches):
+    rows = []
+    editions = {}
+    for match in matches:
+        edition = match.get('epub_sha256')
+        if not edition or edition not in editions:
+            row = dict(match)
+            rows.append(row)
+            if edition:
+                editions[edition] = row
+            continue
+        row = editions[edition]
+        # Prefer the library title over an Amazon filename and retain validation details.
+        if match.get('services'):
+            row['title'] = match['title']
+            row['services'] = list(dict.fromkeys([*row.get('services', []), *match['services']]))
+        for field, value in match.items():
+            row.setdefault(field, value)
+        if row['status'] == 'ready':
+            row['status'] = match['status']
+    return rows
+
+
 def refresh_libraries(root, plugins):
     counts = Counter()
     matches = None
@@ -22,7 +45,7 @@ def refresh_libraries(root, plugins):
             counts.update(result)
         except Exception:
             counts['discovery_error'] += 1
-    return dict(counts) if matches is None else {**counts, 'matches': matches}
+    return dict(counts) if matches is None else {**counts, 'matches': combined_matches(matches)}
 
 
 def run_books(root, plugins, notify, *, dry_run=False):
