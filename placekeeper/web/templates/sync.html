@@ -42,13 +42,13 @@
   <p id="bookFeedback" role="status" class="meta"></p>
 </section>
 <section class="card">
-  <h2>EPUB library</h2>
-  <p class="muted">Upload an EPUB here. Download it to your phone for transfer to the X4, or use the X4 OPDS catalog. Keep the downloaded filename. Readest is optional.</p>
-  <label for="epubFile">EPUB file (up to 64 MiB)</label><input id="epubFile" type="file" accept=".epub,application/epub+zip">
-  <button id="uploadEpub" class="primary secondary">Upload book</button>
+  <h2>Library uploads</h2>
+  <p class="muted">Transfer EPUBs to the X4 using Download or the OPDS catalog. Download ACSM files and open them in Adobe Digital Editions to retrieve the ebook.</p>
+  <label for="libraryFile">EPUB (up to 64 MiB) or ACSM (up to 1 MiB)</label><input id="libraryFile" type="file" accept=".epub,.acsm,application/epub+zip,application/vnd.adobe.adept+xml">
+  <button id="uploadFile" class="primary secondary">Upload file</button>
   <p id="uploadFeedback" role="status" class="meta"></p>
-  <p id="libraryMessage" class="muted" role="status">Loading your EPUBs…</p>
-  <table id="libraryTable" class="sync-results" aria-label="Uploaded EPUBs" hidden>
+  <p id="libraryMessage" class="muted" role="status">Loading your uploads…</p>
+  <table id="libraryTable" class="sync-results" aria-label="Uploaded library files" hidden>
     <thead><tr><th scope="col">Book</th><th scope="col">Actions</th></tr></thead>
     <tbody id="libraryBooks"></tbody>
   </table>
@@ -274,17 +274,21 @@ async function loadLibrary(){
   const message=document.getElementById('libraryMessage'),table=document.getElementById('libraryTable');
   try{
     const response=await fetch('/api/library');
-    if(!response.ok)throw Error('Could not load the EPUB library. Reload this page to try again.');
+    if(!response.ok)throw Error('Could not load the library. Reload this page to try again.');
     const result=await response.json(),body=document.getElementById('libraryBooks');
     body.replaceChildren();
     for(const book of result.books){
       const row=document.createElement('tr'),title=document.createElement('td'),action=document.createElement('td');
       const name=document.createElement('strong');name.textContent=book.title;title.append(name);
       if(book.author){const author=document.createElement('div');author.className='muted';author.textContent=book.author;title.append(author);}
+      const acsm=book.format==='acsm';
+      if(acsm){const format=document.createElement('div');format.className='muted';format.textContent='ACSM';title.append(format);}
       const link=document.createElement('a');link.className='primary secondary';link.textContent='Download';
-      link.href='/epubs/'+encodeURIComponent(book.id)+'/'+encodeURIComponent(book.filename);
+      link.href=(acsm?'/acsms/':'/epubs/')+encodeURIComponent(book.id)+'/'+encodeURIComponent(book.filename);
       link.download=book.filename;link.setAttribute('aria-label','Download '+book.title);
       action.append(link);
+      row.append(title,action);body.append(row);
+      if(acsm)continue;
       const delivery=result.kindle_email||{},state=(delivery.deliveries||{})[book.id]||'not_sent';
       const send=document.createElement('button');send.className='primary secondary';
       send.textContent=state==='sent'?'Email sent':(state==='uncertain'||state==='sending')?'Check delivery':'Send to Kindle';
@@ -299,24 +303,28 @@ async function loadLibrary(){
           feedback.textContent=outcome.message;
         }catch(error){feedback.textContent=error.message;}finally{await loadLibrary();}
       });
-      action.append(send);row.append(title,action);body.append(row);
+      action.append(send);
     }
     table.hidden=result.books.length===0;
-    message.textContent=result.books.length?'On iPhone, choose Download, then save the EPUB to Files. Keep its filename when uploading it to the X4.':'No EPUBs uploaded yet.';
+    const hasEpub=result.books.some(book=>book.format!=='acsm');
+    message.textContent=hasEpub?'On iPhone, choose Download, then save the EPUB to Files.':result.books.length?'':'No files uploaded yet.';
   }catch(error){message.textContent=error.message;}
 }
 loadLibrary();
-document.getElementById('uploadEpub').addEventListener('click',async()=>{
-  const button=document.getElementById('uploadEpub'),message=document.getElementById('uploadFeedback');
-  const file=document.getElementById('epubFile').files[0];
-  if(!file){message.textContent='Choose an EPUB first.';return;}
-  if(file.size>64*1024*1024){message.textContent='EPUBs must be no larger than 64 MiB.';return;}
+document.getElementById('uploadFile').addEventListener('click',async()=>{
+  const button=document.getElementById('uploadFile'),message=document.getElementById('uploadFeedback');
+  const file=document.getElementById('libraryFile').files[0];
+  const extension=file?.name.split('.').pop().toLowerCase();
+  if(!file||!['epub','acsm'].includes(extension)){message.textContent='Choose an EPUB or ACSM file.';return;}
+  const acsm=extension==='acsm',limit=acsm?1:64;
+  if(file.size>limit*1024*1024){message.textContent='Choose a file up to '+limit+' MiB.';return;}
+  const contentType=acsm?'application/vnd.adobe.adept+xml':'application/epub+zip';
   button.disabled=true;message.textContent='Uploading…';
   try{
-    const response=await fetch('/api/library/upload',{method:'POST',headers:{'Content-Type':'application/epub+zip','X-Placekeeper':'CSRF'},body:file});
+    const response=await fetch('/api/library/upload',{method:'POST',headers:{'Content-Type':contentType,'X-Placekeeper':'CSRF'},body:file});
     const result=await response.json();if(!response.ok)throw Error(result.error||'Upload failed.');
-    message.textContent='Uploaded '+result.title+'. Download it on your X4, then choose Find new books.';
-    document.getElementById('epubFile').value='';
+    message.textContent='Uploaded '+result.title+'. '+(acsm?'Download the ACSM and open it in Adobe Digital Editions.':'Download it on your X4, then choose Find new books.');
+    document.getElementById('libraryFile').value='';
     await loadLibrary();
   }catch(error){message.textContent=error.message;}finally{button.disabled=false;}
 });

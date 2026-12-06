@@ -309,17 +309,19 @@ def handler_for(jobs,hosts,networks):
             elif urlsplit(self.path).path in ('/opds','/opds/'):
                 from placekeeper.plugins.library.catalog import feed
                 self.send(200,feed(jobs.root),'application/atom+xml;profile=opds-catalog;kind=acquisition')
-            elif self.path.startswith('/epubs/'):
-                from placekeeper.plugins.library.storage import book_path, record
+            elif self.path.startswith(('/epubs/', '/acsms/')):
+                from placekeeper.plugins.library.storage import ACSM_TYPE, EPUB_TYPE, book_path, record
                 parts=urlsplit(self.path).path.split('/')
                 try:
-                    if len(parts)!=4:raise ValueError('Unknown EPUB.')
-                    path=book_path(jobs.root,parts[2])
-                    if not path.is_file():raise ValueError('Unknown EPUB.')
+                    if len(parts)!=4:raise ValueError('Unknown library file.')
+                    acsm = parts[1] == 'acsms'
+                    path=book_path(jobs.root,parts[2],acsm=acsm)
+                    if not path.is_file():raise ValueError('Unknown library file.')
                     book=record(jobs.root,parts[2])
                 except (ValueError,FileNotFoundError):self.send(404,{'error':'Not found'});return
                 self.send_response(200)
-                self.send_header('Content-Type','application/epub+zip')
+                self.send_header('Content-Type',ACSM_TYPE if acsm else EPUB_TYPE)
+                if acsm:self.send_header('Cache-Control','no-store')
                 self.send_header('Content-Length',str(path.stat().st_size))
                 from urllib.parse import quote
                 self.send_header('Content-Disposition',"attachment; filename*=UTF-8''"+quote(book['filename']))
@@ -328,9 +330,9 @@ def handler_for(jobs,hosts,networks):
                 with path.open('rb') as source:shutil.copyfileobj(source,self.wfile,65536)
             elif self.path=='/api/library':
                 from placekeeper.plugins.library.storage import records
-                books=records(jobs.root)
+                books=records(jobs.root,include_acsm=True)
                 from placekeeper.plugins.kindle.email_delivery import library_status
-                self.send(200,{'books':books,'kindle_email':library_status(jobs.root,books)})
+                self.send(200,{'books':books,'kindle_email':library_status(jobs.root,[book for book in books if book.get('format') != 'acsm'])})
             elif self.path=='/api/kindle-email':
                 from placekeeper.plugins.kindle.email_delivery import settings
                 self.send(200,settings(jobs.root))
@@ -350,12 +352,11 @@ def handler_for(jobs,hosts,networks):
                 if not jobs.lock.acquire(blocking=False):
                     self.send(409,{'error':'Wait for the current job to finish.'});return
                 try:
-                    if self.headers.get('Content-Type')!='application/epub+zip':raise ValueError('Choose an EPUB file.')
                     size=int(self.headers.get('Content-Length','0'))
-                    with onboarding_lock(jobs.root):book=save(jobs.root,self.rfile,size)
+                    with onboarding_lock(jobs.root):book=save(jobs.root,self.rfile,size,content_type=self.headers.get('Content-Type'))
                     self.send(201,book)
                 except ValueError as e:self.close_connection=True;self.send(400,{'error':str(e)})
-                except OSError:self.close_connection=True;self.send(500,{'error':'Could not store the EPUB.'})
+                except OSError:self.close_connection=True;self.send(500,{'error':'Could not store the file.'})
                 finally:jobs.lock.release()
                 return
             try:

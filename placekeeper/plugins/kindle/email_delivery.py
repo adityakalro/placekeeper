@@ -70,6 +70,8 @@ def send_book(root, key):
         path=book_path(root,key)
         try:book=record(root,key)
         except FileNotFoundError:raise ValueError('Unknown EPUB.') from None
+        if book.get('format') == 'acsm':
+            raise ValueError('Send to Kindle requires an EPUB file.')
         if path.stat().st_size>MAX_ATTACHMENT:raise ValueError('Email delivery supports EPUBs up to 20 MiB. Use Amazon’s upload page for larger books.')
         if file_sha256(path)!=book['sha256']:raise ValueError('EPUB fingerprint changed. Upload it again before sending.')
         ledger=load(root,LEDGER);identity=delivery_key(book,config['recipient'])
