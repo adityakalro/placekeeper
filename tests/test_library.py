@@ -119,6 +119,15 @@ class LibraryTests(unittest.TestCase):
                 self.assertCountEqual(library['books'],[result,acsm])
                 self.assertNotIn(acsm['id'],library['kindle_email']['deliveries'])
                 self.assertEqual(library['kindle_email']['deliveries'][result['id']],'sent')
+                with self.assertRaises(HTTPError) as invalid:
+                    request('/api/library/delete', b'{"id":"../"}', **auth)
+                self.assertEqual(invalid.exception.code, 400)
+                invalid.exception.close()
+                self.assertTrue(json.load(request('/api/library/delete', payload, **auth))['deleted'])
+                self.assertEqual(json.load(request('/api/library'))['books'], [acsm])
+                request('/api/library/delete', json.dumps({'id': acsm['id']}).encode(), **auth).close()
+                self.assertEqual(json.load(request('/api/library'))['books'], [])
+                self.assertNotIn(result['id'], request('/opds').read().decode())
                 with self.assertRaises(HTTPError) as error:request('/epubs/invalid/test.epub')
                 error.exception.close()
             finally:

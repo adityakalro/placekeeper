@@ -270,6 +270,21 @@ refresh();
 
 <script nonce="NONCE">
 const catalogLink=document.getElementById('opdsUrl');catalogLink.textContent=location.origin+'/opds';
+const libraryIcons = {
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4',
+  send: 'M3 11 21 3l-7 18-3-7-8-3Zm8 3L21 3',
+  sent: 'M4 12l5 5L20 6',
+  pending: 'M12 7v5l3 2M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0',
+  trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7'
+};
+function bookAction(icon, label, book){
+  const control = document.createElement(icon === 'download' ? 'a' : 'button');
+  control.className = 'primary secondary';
+  control.title = label;
+  control.setAttribute('aria-label', label + ' ' + book.title);
+  control.innerHTML = `<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${libraryIcons[icon]}"/></svg>`;
+  return control;
+}
 async function loadLibrary(){
   const message=document.getElementById('libraryMessage'),table=document.getElementById('libraryTable');
   try{
@@ -283,19 +298,40 @@ async function loadLibrary(){
       if(book.author){const author=document.createElement('div');author.className='muted';author.textContent=book.author;title.append(author);}
       const acsm=book.format==='acsm';
       if(acsm){const format=document.createElement('div');format.className='muted';format.textContent='ACSM';title.append(format);}
-      const link=document.createElement('a');link.className='primary secondary';link.textContent='Download';
+      const controls = document.createElement('div');
+      controls.className = 'library-actions';
+      action.append(controls);
+      const link = bookAction('download', 'Download', book);
       link.href=(acsm?'/acsms/':'/epubs/')+encodeURIComponent(book.id)+'/'+encodeURIComponent(book.filename);
-      link.download=book.filename;link.setAttribute('aria-label','Download '+book.title);
-      action.append(link);
-      row.append(title,action);body.append(row);
-      if(acsm)continue;
+      link.download = book.filename;
+      const remove = bookAction('trash', 'Delete', book);
+      remove.classList.add('remove-book');
+      remove.addEventListener('click', async () => {
+        if (!confirm('Delete “' + book.title + '” from Placekeeper? Copies on your devices will stay there.')) return;
+        remove.disabled = true;
+        const feedback = document.getElementById('uploadFeedback');
+        try {
+          await call('/api/library/delete', {id: book.id});
+          feedback.textContent = 'Deleted “' + book.title + '” from Placekeeper.';
+          await loadLibrary();
+        } catch (error) {
+          feedback.textContent = error.message;
+          remove.disabled = false;
+        }
+      });
+      controls.append(link, remove);
+      row.append(title, action);
+      body.append(row);
+      if (book.format === 'acsm') continue;
       const delivery=result.kindle_email||{},state=(delivery.deliveries||{})[book.id]||'not_sent';
-      const send=document.createElement('button');send.className='primary secondary';
-      send.textContent=state==='sent'?'Email sent':(state==='uncertain'||state==='sending')?'Check delivery':'Send to Kindle';
+      const pending = state === 'uncertain' || state === 'sending';
+      const send = bookAction(state === 'sent' ? 'sent' : pending ? 'pending' : 'send',
+        state === 'sent' ? 'Email sent' : pending ? 'Check delivery' : 'Send to Kindle', book);
       send.disabled=!delivery.configured||['sent','sending','uncertain'].includes(state);
-      send.title=!delivery.configured?'Configure email delivery in Setup':state==='sent'?'Accepted by email server; Amazon delivery not confirmed':state==='uncertain'||state==='sending'?'Delivery uncertain; resends blocked to prevent duplicates':'';
+      send.title=!delivery.configured?'Configure email delivery in Setup':state==='sent'?'Accepted by email server; Amazon delivery not confirmed':state==='uncertain'||state==='sending'?'Delivery uncertain; resends blocked to prevent duplicates':'Send to Kindle';
       send.addEventListener('click',async()=>{
-        send.disabled=true;send.textContent='Sending…';
+        send.disabled = remove.disabled = true;
+        send.title = 'Sending…';
         const feedback=document.getElementById('uploadFeedback');
         try{
           const response=await fetch('/api/library/send-kindle',{method:'POST',headers:{'Content-Type':'application/json','X-Placekeeper':'CSRF'},body:JSON.stringify({id:book.id})});
@@ -303,7 +339,7 @@ async function loadLibrary(){
           feedback.textContent=outcome.message;
         }catch(error){feedback.textContent=error.message;}finally{await loadLibrary();}
       });
-      action.append(send);
+      remove.before(send);
     }
     table.hidden=result.books.length===0;
     const hasEpub=result.books.some(book=>book.format!=='acsm');

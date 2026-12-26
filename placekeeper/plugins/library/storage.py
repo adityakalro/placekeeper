@@ -23,6 +23,15 @@ def record(root,key):
     return json.loads((Path(root)/'library'/key/'metadata.json').read_text())
 
 
+def delete_upload(root, key):
+    directory = book_path(root, key).parent
+    if directory.is_symlink() or not (directory / 'metadata.json').is_file():
+        raise ValueError('Upload not found.')
+    # Remove the whole entry from the catalog atomically before cleanup.
+    with tempfile.TemporaryDirectory(dir=directory.parent, prefix='.delete-') as trash:
+        directory.rename(Path(trash) / key)
+
+
 def records(root, *, include_acsm=False):
     directory=Path(root)/'library'
     if not directory.exists():return []

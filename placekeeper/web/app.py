@@ -365,19 +365,24 @@ def handler_for(jobs,hosts,networks):
                 data=json.loads(self.rfile.read(size))
                 if not isinstance(data,dict):raise ValueError('Invalid request')
             except (ValueError,UnicodeError):self.send(400,{'error':'Invalid request'});return
-            if self.path in ('/api/kindle-email','/api/library/send-kindle'):
+            if self.path in ('/api/kindle-email','/api/library/send-kindle','/api/library/delete'):
                 from placekeeper.plugins.kindle.email_delivery import configure
                 if not jobs.lock.acquire(blocking=False):
                     self.send(409,{'error':'Wait for the current job to finish.'});return
                 try:
                     if self.path=='/api/kindle-email':result=configure(jobs.root,data)
+                    elif self.path == '/api/library/delete':
+                        from placekeeper.plugins.library.storage import delete_upload
+                        with onboarding_lock(jobs.root):
+                            delete_upload(jobs.root, data.get('id'))
+                        result = {'deleted': True}
                     else:
                         result=run_worker(jobs.root,'email',lambda _:None,book_id=data.get('id',''),timeout=180)
                         if 'error' in result:raise ValueError(result['error'])
                     self.send(200,result)
                 except ValueError as e:self.send(400,{'error':str(e)})
                 except ReadFailure as e:self.send(503,{'error':str(e)})
-                except OSError:self.send(500,{'error':'Could not save email delivery state. Check installation storage.'})
+                except OSError:self.send(500,{'error':'Could not complete the request. Check installation storage.'})
                 finally:jobs.lock.release()
             elif self.path=='/api/connect':
                 try:jobs.connect(str(data.get('username','')).strip(),str(data.get('password','')),data.get('remember') is True)
