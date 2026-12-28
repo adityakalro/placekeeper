@@ -56,26 +56,44 @@ class CrossPointReader:
         self.epub, self.coordinates = epub, coordinates
         self.content_document = binary_document(epub)
         self.resolve_document = None
+        self.documents = (document,)
         self.get = json_reader(client, missing_status=404)
 
     def read(self, hint):
+        pending = hint.get('pending')
         if self.resolve_document is not None:
-            pending = hint.get('pending')
             if pending:
-                self.document = pending['before'].get('document', self.document)
+                self.documents = (pending['before'].get('document', self.document),)
             else:
-                content = self.record(self.content_document)
-                if content:
-                    position = self.observation(content, self.content_document)
-                    self.document = self.content_document
-                    self.resolve_document = None
-                    return position
-                self.document = self.resolve_document()
+                fallback = self.document
+                try:
+                    metadata_document = self.resolve_document()
+                except UnsupportedMapping:
+                    if not any(self.record(key) for key in (self.content_document, fallback)):
+                        raise
+                    metadata_document = fallback
+                self.documents = tuple(dict.fromkeys(
+                    (self.content_document, metadata_document, fallback)))
             self.resolve_document = None
-        data = self.record(self.document)
-        if not data:
+
+        documents = (pending['before'].get('document', self.document),) if pending else self.documents
+        positions = []
+        unsupported = None
+        for document in documents:
+            data = self.record(document)
+            if not data:
+                continue
+            try:
+                positions.append(self.observation(data, document))
+            except UnsupportedMapping as error:
+                unsupported = error
+        if not positions:
+            if unsupported:
+                raise unsupported
             raise MissingProgress('X4 has no saved position for this book.')
-        return self.observation(data, self.document)
+        selected = max(positions, key=lambda position: position.anchor)
+        self.document = selected.document
+        return selected
 
     def record(self, document):
         try:

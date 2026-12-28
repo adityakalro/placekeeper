@@ -100,6 +100,11 @@ class MetadataReaderTests(unittest.TestCase):
                         'progress': saved.get('content_position', 'crosspoint-autopush'), 'percentage': saved['sleep'],
                         'timestamp': 2000000000})
                 return httpx.Response(404)
+            if request.url.path == '/syncs/progress/old-filename-id' and document != 'old-filename-id':
+                if 'filename_position' not in saved:
+                    return httpx.Response(404)
+                return httpx.Response(200, json={'document': 'old-filename-id',
+                    'progress': saved['filename_position'], 'timestamp': 1234567890})
             self.assertEqual(request.url.path, '/syncs/progress/'+document)
             saved['reads'].append(document)
             return httpx.Response(200, json={'document': document, 'progress': saved['position'],
@@ -142,8 +147,8 @@ class MetadataReaderTests(unittest.TestCase):
             self.assertAlmostEqual(kindle.position, 800, delta=2)
             self.assertEqual(kindle.position, readest.position)
             self.assertFalse(remote['writes'])
-            remote['sleep'] = 0
-            self.assertEqual(x4.read({}).anchor, 0)
+            remote['sleep'] = epub_position_details(EPUB, self.coordinates[400])['percentage']
+            self.assertAlmostEqual(x4.read({}).anchor, 400, delta=2)
             kindle.position = 900
             result = execute(readers, state, journal)
             self.assertEqual(result['outcomes']['crosspoint'], 'verified')
@@ -151,6 +156,17 @@ class MetadataReaderTests(unittest.TestCase):
             self.assertEqual(remote['writes'][0]['document'], binary_document(EPUB))
             self.assertEqual(remote['writes'][0]['progress'], self.coordinates[900])
             self.assertEqual(remote['position'], self.coordinates[200])
+
+    def test_filename_can_supply_progress_even_with_content_and_metadata_records(self):
+        with self.remote(start=200) as remote, reader_session(self.root) as factory:
+            remote['sleep'] = 0
+            remote['filename_position'] = self.coordinates[800]
+            with factory(self.root, self.book) as x4:
+                kindle = Reader(100)
+                result = execute({'crosspoint': x4, 'kindle': kindle},
+                                 {'receipts': {}}, self.root/'journal.json')
+                self.assertEqual(result['outcomes'], {'kindle': 'verified'})
+                self.assertEqual(kindle.position, 800)
 
     def test_sleep_upload_advances_two_readers_and_late_upload_cannot_rewind_them(self):
         kindle, readest = Reader(100), Reader(200)
