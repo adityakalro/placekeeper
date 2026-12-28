@@ -27,7 +27,12 @@ class ChapterMappingTests(unittest.TestCase):
             self.assertEqual(mapping.to_text(5000)[0], index.coordinates[5])
             with self.assertRaises(ValueError):
                 mapping.to_text(20000)
-            timing['chapters'][-1][0] = 'Part 1 - Chapter 3'
+            timing['chapters'] = [['One', 0], ['One (00:04:41)', 5000],
+                                  ['One (00:00)', 7000], ['Two', 10000]]
+            mapping = ChapterMap(path, index.coordinates, timing)
+            self.assertEqual(mapping.to_text(5000)[0], index.coordinates[5])
+            self.assertEqual(mapping.to_audio(index.coordinates[10])[0], 10000)
+            timing['chapters'][-1][0] = 'Three'
             with self.assertRaises(ValueError):
                 ChapterMap(path, index.coordinates, timing)
 
