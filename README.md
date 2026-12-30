@@ -240,6 +240,16 @@ retain the mapped filename so Placekeeper can disambiguate them.
 
 ### Send an uploaded EPUB to Kindle
 
+New EPUB uploads automatically get an Xteink copy when resizing oversized
+JPEG or PNG images to fit the X4 screen makes the file smaller. The OPDS
+catalog offers that copy, and the library shows a **Download for Xteink**
+action when one is available. Ordinary downloads and **Send to Kindle** use
+the original EPUB. ACSM uploads and protected EPUBs are not optimized.
+
+The Xteink copy preserves the spine, XHTML, chapter labels, and image paths.
+Placekeeper recognizes both copies when CrossPoint uses content matching.
+Kindle indexing and Libby chapter alignment continue to use the original EPUB.
+
 In **Setup → Send to Kindle email**, save your SMTP server, port, TLS mode,
 username/app password, approved sender email, and Kindle's `@kindle.com` address.
 Use TLS on port 465 or STARTTLS on port 587 as required by your provider.

@@ -26,5 +26,6 @@ def feed(root):
         add(entry,'title',book['filename'].removesuffix('.epub'));add(entry,'updated',updated(book))
         add(entry,'summary',book['title']+' — '+(book.get('author') or 'Unknown'))
         from urllib.parse import quote
-        add(entry,'link',href='/epubs/'+book['id']+'/'+quote(book['filename']),rel='http://opds-spec.org/acquisition',type='application/epub+zip')
+        path = '/x4-epubs/' if book.get('crosspoint_optimized') else '/epubs/'
+        add(entry,'link',href=path+book['id']+'/'+quote(book['filename']),rel='http://opds-spec.org/acquisition',type='application/epub+zip')
     return ET.tostring(node,encoding='unicode',xml_declaration=True)

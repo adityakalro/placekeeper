@@ -7,6 +7,7 @@ import unicodedata
 import httpx
 
 from placekeeper.errors import MissingProgress, ReadFailure, UnsupportedMapping
+from placekeeper.plugins.library.optimizer import OPTIMIZED_FILENAME
 
 SERVER = 'https://sync.crosspointreader.com'
 DEVICE_ID = 'placekeeper-manual'
@@ -80,13 +81,23 @@ def binary_document(epub):
     return digest.hexdigest()
 
 
+def binary_documents(epub):
+    """Include the upload's coordinate-preserving X4 variant when present."""
+    optimized = epub.with_name(OPTIMIZED_FILENAME)
+    originals = (binary_document(epub),)
+    if (epub.name == 'book.epub' and epub.parent.parent.name == 'library'
+            and re.fullmatch(r'[a-f0-9]{32}', epub.parent.name) and optimized.is_file()):
+        return tuple(dict.fromkeys((binary_document(optimized), *originals)))
+    return originals
+
+
 def match_document(catalog, title, author, fallback, epub=None):
     matches = catalog.get(metadata_key(title, author), ())
     if len(matches) == 1:
         return next(iter(matches))
     if len(matches) > 1 and epub is not None:
         try:
-            exact = binary_document(epub)
+            exact = next((key for key in binary_documents(epub) if key in matches), None)
         except OSError:
             exact = None
         if exact in matches:

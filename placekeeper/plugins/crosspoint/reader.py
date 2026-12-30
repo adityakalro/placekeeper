@@ -14,7 +14,7 @@ from placekeeper.mapping.text import anchor_from_percentage, epub_position_detai
 from placekeeper.plugins.contracts import Observation
 from placekeeper.plugins.transport import check_write, json_reader
 from placekeeper.plugins.library.storage import epub_title_author
-from .client import (binary_document, crosspoint_progress, document_catalog, is_own_progress,
+from .client import (binary_documents, crosspoint_progress, document_catalog, is_own_progress,
                      match_document, read_progress, write_progress)
 
 
@@ -42,7 +42,7 @@ class CrossPointReader:
     def __init__(self, client, headers, document, epub, coordinates, pool=None):
         self.client, self.headers, self.document = client, headers, document
         self.epub, self.coordinates = epub, coordinates
-        self.content_document = binary_document(epub)
+        self.content_documents = binary_documents(epub)
         self.resolve_document = None
         self.documents = (document,)
         self.get = json_reader(client, missing_status=404)
@@ -63,7 +63,7 @@ class CrossPointReader:
                     self.ambiguity = error
                     metadata_document = fallback
                 self.documents = tuple(dict.fromkeys(
-                    (self.content_document, metadata_document, fallback)))
+                    (*self.content_documents, metadata_document, fallback)))
             self.resolve_document = None
 
         documents = (pending['before'].get('document', self.document),) if pending else self.documents

@@ -309,13 +309,13 @@ def handler_for(jobs,hosts,networks):
             elif urlsplit(self.path).path in ('/opds','/opds/'):
                 from placekeeper.plugins.library.catalog import feed
                 self.send(200,feed(jobs.root),'application/atom+xml;profile=opds-catalog;kind=acquisition')
-            elif self.path.startswith(('/epubs/', '/acsms/')):
+            elif self.path.startswith(('/epubs/', '/x4-epubs/', '/acsms/')):
                 from placekeeper.plugins.library.storage import ACSM_TYPE, EPUB_TYPE, book_path, record
                 parts=urlsplit(self.path).path.split('/')
                 try:
                     if len(parts)!=4:raise ValueError('Unknown library file.')
                     acsm = parts[1] == 'acsms'
-                    path=book_path(jobs.root,parts[2],acsm=acsm)
+                    path=book_path(jobs.root,parts[2],acsm=acsm,crosspoint=parts[1]=='x4-epubs')
                     if not path.is_file():raise ValueError('Unknown library file.')
                     book=record(jobs.root,parts[2])
                 except (ValueError,FileNotFoundError):self.send(404,{'error':'Not found'});return

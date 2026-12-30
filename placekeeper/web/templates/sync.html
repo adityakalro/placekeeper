@@ -327,7 +327,14 @@ async function loadLibrary(){
           remove.disabled = false;
         }
       });
-      controls.append(link, remove);
+      controls.append(link);
+      if(book.crosspoint_optimized){
+        const optimized = bookAction('download', 'Download for Xteink', book);
+        optimized.href='/x4-epubs/'+encodeURIComponent(book.id)+'/'+encodeURIComponent(book.filename);
+        optimized.download=book.filename;
+        controls.append(optimized);
+      }
+      controls.append(remove);
       row.append(title, action);
       body.append(row);
       if (book.format === 'acsm') continue;

@@ -7,6 +7,7 @@ import tempfile
 import xml.etree.ElementTree as ET
 from zipfile import ZipFile, BadZipFile
 from placekeeper.storage import private_json
+from .optimizer import OPTIMIZED_FILENAME
 import json
 
 MAX_UPLOAD=64*1024*1024
@@ -97,6 +98,15 @@ def save(root, stream, size, *, content_type=EPUB_TYPE):
         book={'id':key,'title':title,'author':author,'filename':filename,'local':True,'sha256':fingerprint.hexdigest()}
         if extension == 'acsm':
             book['format'] = 'acsm'
+        if extension == 'epub':
+            from .optimizer import optimize_epub
+            optimized = path.with_name(OPTIMIZED_FILENAME)
+            try:
+                if optimize_epub(path, optimized):
+                    optimized.chmod(0o600)
+                    book['crosspoint_optimized'] = True
+            except (ImportError, OSError, BadZipFile, RuntimeError, NotImplementedError, ValueError):
+                optimized.unlink(missing_ok=True)
         private_json(Path(temporary)/'metadata.json',book)
         os.rename(temporary,target)
         return book
@@ -117,6 +127,7 @@ def validate_epub(path):
     return title, author
 
 
-def book_path(root,key, *, acsm=False):
+def book_path(root,key, *, acsm=False, crosspoint=False):
     if not isinstance(key,str) or not re.fullmatch('[a-f0-9]{32}',key):raise ValueError('Unknown EPUB.')
-    return Path(root)/'library'/key/('book.acsm' if acsm else 'book.epub')
+    name = 'book.acsm' if acsm else OPTIMIZED_FILENAME if crosspoint else 'book.epub'
+    return Path(root)/'library'/key/name

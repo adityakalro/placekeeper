@@ -10,8 +10,9 @@ from tempfile import TemporaryDirectory
 
 import httpx
 
-from placekeeper.errors import MissingProgress, UnsupportedMapping
-from placekeeper.plugins.crosspoint.client import binary_document, document_catalog, match_document, read_progress
+from placekeeper.errors import MissingProgress, ReadFailure, UnsupportedMapping
+from placekeeper.plugins.crosspoint.client import (binary_documents, crosspoint_progress,
+                                                  document_catalog, match_document, read_progress)
 from placekeeper.plugins.libby.client import Libby
 from placekeeper.plugins.transport import json_reader
 
@@ -81,7 +82,7 @@ def x4_loans(root, books, loans, source):
             try:
                 document = match_document(catalog, book['title'], book.get('author'), fallback)
             except UnsupportedMapping:
-                return False
+                document = None
 
             def saved(key):
                 try:
@@ -89,20 +90,33 @@ def x4_loans(root, books, loans, source):
                 except MissingProgress:
                     return {}
 
-            progress = saved(document)
-            if progress.get('document') == document and progress.get('progress'):
-                return True
+            if document is not None:
+                progress = saved(document)
+                if progress.get('document') == document and progress.get('progress'):
+                    return True
 
-            # Local uploads resolve directly. Remote-only EPUBs are staged for hashing.
-            with TemporaryDirectory() as directory:
-                secondary = binary_document(source.download(book, directory))
-            if secondary == document:
+            # Local uploads may have a second binary ID for the X4 derivative.
+            if source is None:
                 return False
-            sleep = saved(secondary)
-            fraction = sleep.get('percentage')
-            return (sleep.get('document') == secondary
-                    and sleep.get('progress') == 'crosspoint-autopush'
-                    and type(fraction) in (int, float) and 0 <= fraction <= 1)
+            with TemporaryDirectory() as directory:
+                binary_ids = binary_documents(source.download(book, directory))
+            for key in binary_ids:
+                if key == document:
+                    continue
+                progress = saved(key)
+                if progress.get('document') != key:
+                    continue
+                if progress.get('progress') == 'crosspoint-autopush':
+                    fraction = progress.get('percentage')
+                    if type(fraction) in (int, float) and 0 <= fraction <= 1:
+                        return True
+                    continue
+                try:
+                    crosspoint_progress(progress, key)
+                except ReadFailure:
+                    continue
+                return True
+            return False
 
         return [book for book, found in zip(candidates.values(), pool.map(has_progress, candidates.values()))
                 if found]
