@@ -65,6 +65,11 @@ def books(root):
         epub = Path(entry['epub'])
         if entry['sha256'] in mapped:
             continue
+        # Deleting a local upload removes its entire catalog directory. Older
+        # discovery snapshots can still point to that intentionally removed book.
+        local_directory = root/'library'/entry['id']
+        if epub == local_directory/'book.epub' and not local_directory.exists():
+            continue
         if not epub.is_file() or file_sha256(epub) != entry['sha256']:
             yield ReadFailure('The library EPUB changed. Run Find new books again.')
             continue
