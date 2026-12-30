@@ -200,12 +200,18 @@ function render(s){
         services.append(item);
       }
       const failed=['error','unconfirmed','changed'].includes(book.status);
-      if(failed||book.skipped_readers||checked.size===0){
+      if(failed||checked.size===0){
         const detail=document.createElement('div');
         detail.className='sync-detail'+(failed?' error':'');
-        detail.textContent=!failed&&checked.size>0
-          ?Object.values(book.skipped_readers).join(' ')
-          :book.message;
+        const saved=book.status==='skipped'?(book.saved_readers||[]):[];
+        const names=saved.map(id=>s.services?.[id]?.label||id);
+        detail.textContent=names.length?book.message+' Saved position on '+names.join(', ')+'.':book.message;
+        services.append(detail);
+      }
+      for(const [id,message] of Object.entries({...book.missing_readers,...book.skipped_readers})){
+        const detail=document.createElement('div');
+        detail.className='sync-detail';
+        detail.textContent=(s.services?.[id]?.label||id)+' · '+message;
         services.append(detail);
       }
     }
@@ -218,7 +224,9 @@ function render(s){
     const summary=discovery.message||(matches
       ? matches.length+' titles discovered across your services · '+((counts.ready||0)+(counts.cached||0))+' verified maps available for progress sync'
       : (counts.ready||0)+' new maps · '+(counts.waiting_for_epub||0)+' waiting for a matching ebook')
-      +(counts.discovery_error?' · '+counts.discovery_error+' catalog refresh failed':'');
+      +(counts.discovery_error?' · '+counts.discovery_error+' catalog refresh failed':'')
+      +(counts.delivery_unavailable?' · Amazon delivery unavailable for '+counts.delivery_unavailable+' Kindle titles':'')
+      +(matches&&counts.waiting_for_epub?' · '+counts.waiting_for_epub+' waiting for a matching EPUB':'');
     const loanStatus=counts.loan_check_failed?' · Could not finish checking Libby and X4 matches':'';
     $('discoveryResult').textContent=summary+loanStatus+(discovery.finished_at?' · '+new Date(discovery.finished_at).toLocaleString():'');
     const list=$('discoveryMatches');

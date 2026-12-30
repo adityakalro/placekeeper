@@ -99,6 +99,8 @@ def send_book(root, key):
             private_json(root/LEDGER,ledger);attempted=True
             smtp.send_message(message,from_addr=config['sender'],to_addrs=[config['recipient']])
             result={'status':'sent','message':'Accepted by the email server. Amazon processing and Kindle delivery are not yet confirmed.'}
+        except smtplib.SMTPAuthenticationError:
+            result={'status':'failed','message':'The email provider rejected the SMTP login. Check the username and app password in Setup.'}
         except (smtplib.SMTPRecipientsRefused,smtplib.SMTPSenderRefused,smtplib.SMTPDataError):
             result={'status':'failed','message':'Email server rejected delivery. Check settings and provider attachment limits, then retry.'}
         except (smtplib.SMTPException,OSError):

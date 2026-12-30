@@ -9,7 +9,7 @@ import httpx
 
 from placekeeper.plugins.crosspoint.client import binary_document
 from placekeeper.plugins.library.books import books, discover
-from placekeeper.plugins.library.storage import save
+from placekeeper.plugins.library.storage import delete_upload, save
 from placekeeper.storage import private_json
 
 
@@ -64,6 +64,23 @@ class PairCatalogTests(unittest.TestCase):
                 self.assertEqual([item['title'] for item in report['matches']], [record['title']])
                 self.assertEqual([book.bindings['crosspoint'] for book in books(root)], [primary])
                 self.assertEqual(reads, [primary] if both else [primary, secondary])
+
+    def test_deleted_upload_is_skipped_but_missing_cached_epub_is_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            epub = Path(__file__).parent/'fixtures'/'Placekeeper Progress Test.epub'
+            with epub.open('rb') as stream:
+                upload = save(root, stream, epub.stat().st_size)
+            key = upload['id']
+            local = {'id': key, 'title': upload['title'], 'sha256': upload['sha256'],
+                     'crosspoint': 'test', 'epub': str(root/'library'/key/'book.epub')}
+            private_json(root/'reader-books.json', {'books': [local]})
+            self.assertEqual(len(list(books(root))), 1)
+            delete_upload(root, key)
+            self.assertEqual(list(books(root)), [])
+            local['epub'] = str(root/'reader-books'/(key+'.epub'))
+            private_json(root/'reader-books.json', {'books': [local]})
+            self.assertIn('The library EPUB changed', str(next(books(root))))
 
     def test_x4_libby_pair_is_discovered_without_kindle(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -11,21 +11,20 @@ from placekeeper.mapping.epub import anchor_paths, body, package, resolve
 
 def chapter_key(label):
     label = unicodedata.normalize('NFKC', label).casefold().strip()
-    if label.isdecimal():
-        return 'chapter ' + str(int(label))
     match = re.search(r'\bchapter\s+([\w-]+(?:\s+(?:one|two|three|four|five|six|seven|eight|nine))?)', label)
-    if match:
-        value = match[1].replace('-', ' ')
-        small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split()
-        tens = {'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50,
-                'sixty': 60, 'seventy': 70, 'eighty': 80, 'ninety': 90}
-        words = value.split()
-        if value.isdecimal():
-            return 'chapter ' + str(int(value))
-        if value in small:
-            return 'chapter ' + str(small.index(value))
-        if words[0] in tens and len(words) <= 2:
-            return 'chapter ' + str(tens[words[0]] + (small.index(words[1]) if len(words) == 2 else 0))
+    value = (match[1] if match else label).replace('-', ' ')
+    small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split()
+    tens = {'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50,
+            'sixty': 60, 'seventy': 70, 'eighty': 80, 'ninety': 90}
+    if value.isdecimal():
+        return 'chapter ' + str(int(value))
+    if value in small:
+        return 'chapter ' + str(small.index(value))
+    words = value.split()
+    if words and words[0] in tens and (len(words) == 1 or
+                                      (len(words) == 2 and words[1] in small[1:10])):
+        units = small.index(words[1]) if len(words) == 2 else 0
+        return 'chapter ' + str(tens[words[0]] + units)
     return re.sub(r'[^\w]+', '', label)
 
 

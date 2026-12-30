@@ -22,7 +22,7 @@ def crosspoint_progress(data, document):
         raise ReadFailure('CrossPoint response identifies a different document')
     xpath = data.get('progress')
     if not isinstance(xpath, str) or not re.fullmatch(
-        r'/body/DocFragment\[\d+\]/body(?:/[A-Za-z][A-Za-z0-9_-]*\[\d+\])*/text\(\)\[\d+\]\.\d+', xpath
+        r'/body/DocFragment\[\d+\]/body(?:/[A-Za-z][A-Za-z0-9_-]*\[\d+\])*(?:/text\(\)\[\d+\]\.\d+|/img\[\d+\])', xpath
     ):
         raise ReadFailure('CrossPoint has no supported text XPointer')
     # Percentage and timestamps are diagnostic only, never position authority.

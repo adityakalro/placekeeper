@@ -5,14 +5,15 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from xml.etree.ElementTree import fromstring
 
 import httpx
 
 from placekeeper.errors import MissingProgress, UnsupportedMapping
-from placekeeper.mapping.text import epub_index, epub_position_details
+from placekeeper.mapping.text import TextIndex, epub_index, epub_position_details
 from placekeeper.plugins.contracts import Book
 from placekeeper.plugins.crosspoint.client import binary_document, document_catalog, match_document
-from placekeeper.plugins.crosspoint.reader import reader_session
+from placekeeper.plugins.crosspoint.reader import CrossPointReader, reader_session
 from placekeeper.storage import private_json
 from placekeeper.sync.engine import execute
 from placekeeper.sync.planner import receipt_matches
@@ -85,16 +86,25 @@ class MetadataReaderTests(unittest.TestCase):
                      'document': document}]}) if catalog else httpx.Response(404)
             if request.method == 'PUT':
                 value = json.loads(request.content)
-                self.assertEqual(value['document'], document)
+                expected = binary_document(EPUB) if 'sleep' in saved else document
+                self.assertEqual(value['document'], expected)
                 saved['writes'].append(value)
-                saved['position'] = value['progress']
+                if 'sleep' in saved:
+                    saved['content_position'] = value['progress']
+                else:
+                    saved['position'] = value['progress']
                 return httpx.Response(200, json={'document': document})
             if request.url.path == '/syncs/progress/'+binary_document(EPUB) and document != binary_document(EPUB):
                 if 'sleep' in saved:
                     return httpx.Response(200, json={'document': binary_document(EPUB),
-                        'progress': 'crosspoint-autopush', 'percentage': saved['sleep'],
+                        'progress': saved.get('content_position', 'crosspoint-autopush'), 'percentage': saved['sleep'],
                         'timestamp': 2000000000})
                 return httpx.Response(404)
+            if request.url.path == '/syncs/progress/old-filename-id' and document != 'old-filename-id':
+                if 'filename_position' not in saved:
+                    return httpx.Response(404)
+                return httpx.Response(200, json={'document': 'old-filename-id',
+                    'progress': saved['filename_position'], 'timestamp': 1234567890})
             self.assertEqual(request.url.path, '/syncs/progress/'+document)
             saved['reads'].append(document)
             return httpx.Response(200, json={'document': document, 'progress': saved['position'],
@@ -104,7 +114,28 @@ class MetadataReaderTests(unittest.TestCase):
         with patch('placekeeper.plugins.crosspoint.reader.httpx.Client', return_value=client):
             yield saved
 
-    def test_secondary_sleep_record_and_primary_write_destination(self):
+    def test_image_position_resolves_to_the_first_text_after_the_image(self):
+        prefix = '/body/DocFragment[1]/body'
+        image = prefix + '/div[1]/img[1]'
+        before = prefix + '/p[1]/text()[1]'
+        after = prefix + '/p[2]/text()[1]'
+        coordinates = TextIndex.make([
+            ('Before', lambda offset: f'{before}.{offset}'),
+            ('After', lambda offset: f'{after}.{offset}'),
+        ]).coordinates
+        markup = fromstring('<body><p>Before</p><div><img /></div><p>After</p></body>')
+        with httpx.Client() as client:
+            reader = CrossPointReader(client, {}, 'book', EPUB, coordinates)
+            with patch('placekeeper.plugins.crosspoint.reader.package',
+                       return_value=(None, None, None, ['chapter'])), patch(
+                       'placekeeper.plugins.crosspoint.reader.body', return_value=markup):
+                position = reader.observation({'document': 'book', 'progress': image}, 'book')
+                self.assertEqual(position.native, image)
+                self.assertEqual(coordinates[position.anchor], after + '.0')
+                with self.assertRaises(UnsupportedMapping):
+                    reader.observation({'document': 'book', 'progress': image[:-2] + '2]'}, 'book')
+
+    def test_content_record_used_for_reads_and_writes(self):
         with self.remote(start=200) as remote, reader_session(self.root) as factory, factory(self.root, self.book) as x4:
             kindle, readest = Reader(100), Reader(100)
             readers = {'crosspoint': x4, 'kindle': kindle, 'readest': readest}
@@ -116,15 +147,26 @@ class MetadataReaderTests(unittest.TestCase):
             self.assertAlmostEqual(kindle.position, 800, delta=2)
             self.assertEqual(kindle.position, readest.position)
             self.assertFalse(remote['writes'])
-            remote['sleep'] = 0
-            self.assertEqual(x4.read({}).anchor, 200)
-            self.assertEqual(execute(readers, state, journal)['writes'], 0)
+            remote['sleep'] = epub_position_details(EPUB, self.coordinates[400])['percentage']
+            self.assertAlmostEqual(x4.read({}).anchor, 400, delta=2)
             kindle.position = 900
             result = execute(readers, state, journal)
             self.assertEqual(result['outcomes']['crosspoint'], 'verified')
             self.assertEqual(len(remote['writes']), 1)
-            self.assertEqual(remote['writes'][0]['document'], 'renamed-id')
+            self.assertEqual(remote['writes'][0]['document'], binary_document(EPUB))
             self.assertEqual(remote['writes'][0]['progress'], self.coordinates[900])
+            self.assertEqual(remote['position'], self.coordinates[200])
+
+    def test_filename_can_supply_progress_even_with_content_and_metadata_records(self):
+        with self.remote(start=200) as remote, reader_session(self.root) as factory:
+            remote['sleep'] = 0
+            remote['filename_position'] = self.coordinates[800]
+            with factory(self.root, self.book) as x4:
+                kindle = Reader(100)
+                result = execute({'crosspoint': x4, 'kindle': kindle},
+                                 {'receipts': {}}, self.root/'journal.json')
+                self.assertEqual(result['outcomes'], {'kindle': 'verified'})
+                self.assertEqual(kindle.position, 800)
 
     def test_sleep_upload_advances_two_readers_and_late_upload_cannot_rewind_them(self):
         kindle, readest = Reader(100), Reader(200)

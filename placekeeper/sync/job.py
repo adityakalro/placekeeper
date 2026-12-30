@@ -60,7 +60,8 @@ def run_books(root, plugins, notify, *, dry_run=False):
 
 def run_catalogs(root, plugins, readers, notify, dry_run):
     results = []
-    statuses = book_status.load(root)
+    aliases = book_status.listing_aliases(root)
+    statuses = book_status.load(root, aliases)
     statuses_changed = False
     seen = set()
     for key, plugin in plugins.items():
@@ -74,14 +75,15 @@ def run_catalogs(root, plugins, readers, notify, dry_run):
                 if book.key in seen:
                     continue
                 seen.add(book.key)
-                if statuses.get(book.key, {}).get('removed'):
+                listing = aliases.get(book.key, book.key)
+                if statuses.get(listing, {}).get('removed'):
                     book.release()
                     del book
                     continue
                 notify('Syncing ' + book.title + '…')
                 try:
                     result = sync_book(root, book, readers, dry_run=dry_run,
-                                       mode=statuses.get(book.key, {}).get('mode', 'automatic'))
+                                       mode=statuses.get(listing, {}).get('mode', 'automatic'))
                 except Exception as error:
                     message = str(error) if isinstance(error, ReadFailure) else 'Could not open the book or a connected reader.'
                     result = error_result(book.title, message, retryable=isinstance(error, ReadFailure) and not isinstance(error, NeedsRecovery))
@@ -91,15 +93,15 @@ def run_catalogs(root, plugins, readers, notify, dry_run):
                     source = result['source']
                     result['message'] = result['message'].replace(source + ' →', plugins[source].label + ' →', 1)
                 if not dry_run:
-                    previous = statuses.get(book.key, {})
-                    updated = {'key': book.key, 'title': book.title,
+                    previous = statuses.get(listing, {})
+                    updated = {'key': listing, 'title': book.title,
                         'mode': previous.get('mode', 'automatic'),
                         'reading_status': result.get('reading_status',
                             'reading' if result['status'] in ('synced', 'in_sync', 'preview') else previous.get('reading_status', 'unknown'))}
                     if updated != previous:
-                        statuses[book.key] = updated
+                        statuses[listing] = updated
                         statuses_changed = True
-                results.append({'key': book.key, 'title': book.title, **result})
+                results.append({'key': listing, 'title': book.title, **result})
                 del book
         except Exception:
             results.append(error_result(plugin.label, 'Could not load the book catalog.'))
