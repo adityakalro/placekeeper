@@ -1,5 +1,6 @@
 """Reading state controls must prevent writes without hiding real progress."""
 from contextlib import contextmanager
+from hashlib import sha256
 from pathlib import Path
 import tempfile
 import unittest
@@ -67,6 +68,35 @@ class BookStatusTests(unittest.TestCase):
             self.assertEqual(result[0]['title'],'Title')
             load.assert_called_once()
             self.assertEqual(journal.read_bytes(),original)
+
+    def test_discovered_kindle_copy_extends_the_original_listing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original, kindle = 'readest:original', 'kindle:document'
+            private_json(root/'reader-books.json', {'books': [{'id': 'original', 'sha256': 'epub'}]})
+            profile = root/'profile.json'
+            private_json(profile, {'document': 'document', 'files': {'epub': {'sha256': 'epub'}}})
+            private_json(root/'onboarding/ready-profiles.json', {'profiles': [{
+                'path': str(profile), 'sha256': sha256(profile.read_bytes()).hexdigest(),
+            }]})
+            private_json(root/'book-status.json', {
+                original: {'key': original, 'title': 'Book', 'mode': 'reading', 'reading_status': 'unknown'},
+                kindle: {'key': kindle, 'title': 'Book', 'mode': 'automatic', 'reading_status': 'reading'},
+            })
+            status, = book_status.load(root).values()
+            self.assertEqual((status['key'], status['mode'], status['reading_status']),
+                             (original, 'reading', 'reading'))
+            book = Book(kindle, 'Book', 'edition')
+            plugin = Plugin('catalog', 'Catalog', (), books=lambda _: iter([book]))
+            with patch('placekeeper.sync.job.sync_book', return_value={
+                'status': 'in_sync', 'writes': 0, 'message': 'In sync',
+            }) as sync:
+                result, = run_books(root, {'catalog': plugin}, lambda _: None)
+                self.assertEqual(result['key'], original)
+                self.assertEqual(sync.call_args.args[1].key, kindle)
+                self.assertEqual(sync.call_args.kwargs['mode'], 'reading')
+            book_status.save_removed(root, original, True)
+            self.assertEqual(run_books(root, {'catalog': plugin}, lambda _: None), [])
 
     def test_missing_progress_does_not_claim_the_book_is_being_read(self):
         with tempfile.TemporaryDirectory() as directory:
