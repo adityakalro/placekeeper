@@ -265,7 +265,7 @@ class Onboarder:
         return {'status': 'ready', 'profile': str(profile), 'readest_id': candidate['id'],
                 'profile_sha256': file_hash(profile), 'files': files, 'catalog_signature': signature}
 
-    def run_once(self, loan_root=None):
+    def run_once(self, loan_root=None, *, excluded_documents=()):
         with state_lock(self.state_path):
             if self.state_path.exists():
                 self.state=json.loads(self.state_path.read_text())
@@ -284,7 +284,8 @@ class Onboarder:
                         loan_check_failed = True
             previous = self.state.get('amazon', {})
             amazon=self.catalog.pull(previous)
-            documents=amazon['documents']
+            documents = {key: value for key, value in amazon['documents'].items()
+                         if key not in excluded_documents}
             selected=kindle_matches(x4_books,documents)
             ordered_books = sorted(books, key=lambda book: book['id'])
             legacy_signature = digest(ordered_books)
@@ -404,7 +405,8 @@ def main():
         engine=Onboarder(args.root,args.amazon_auth,args.kfxlib_parent,source,catalog)
         while True:
             try:
-                report=engine.run_once(args.loan_root)
+                excluded = set(source.discovery_exclusions().get('kindle_documents', ()))
+                report = engine.run_once(args.loan_root, excluded_documents=excluded)
                 print(json.dumps({'status':'onboarding_complete','mode':report['mode'],
                     'counts':dict(Counter(e['status'] for e in report['events'])),
                     'amazon_pages':report['amazon_pages'],'readest_books':report['readest_books'],
