@@ -12,7 +12,7 @@ from placekeeper.sync.planner import plan
 from placekeeper.sync.book_status import automatic_status, skipped as paused_result
 
 
-def observe(readers, state, pool, mapping_skips):
+def observe(readers, state, pool, mapping_skips, missing):
     pending = state.get('pending') or {}
 
     def read(key, reader):
@@ -20,8 +20,8 @@ def observe(readers, state, pool, mapping_skips):
                 'pending': pending if pending.get('device') == key else None}
         try:
             return reader.read(hint)
-        except MissingProgress:
-            return None
+        except MissingProgress as error:
+            return error
         except UnsupportedMapping as error:
             return error
 
@@ -33,6 +33,8 @@ def observe(readers, state, pool, mapping_skips):
         position = parallel[key].result() if key in parallel else read(key, reader)
         if isinstance(position, UnsupportedMapping):
             mapping_skips[key] = str(position)
+        elif isinstance(position, MissingProgress):
+            missing[key] = str(position)
         elif position is not None:
             positions[key] = position
     return positions
@@ -58,23 +60,25 @@ def reconcile(state, observations):
     state.pop('pending')
 
 
-def execute(readers, state, path, dry_run=False, *, skipped=None, mode='reading'):
+def execute(readers, state, path, dry_run=False, *, skipped=None, missing=None, mode='reading'):
     with ThreadPoolExecutor(max_workers=3) as pool:
         skipped = {} if skipped is None else skipped
         mapping_skips = dict(skipped)
-        result = execute_plan(readers, state, path, dry_run, pool, mapping_skips, mode)
+        missing = dict(missing or {})
+        result = execute_plan(readers, state, path, dry_run, pool, mapping_skips, missing, mode)
     skipped.update(mapping_skips)
     if skipped:
         result['skipped_readers'] = skipped
-        result['message'] += ' ' + ' '.join(skipped.values())
+    if missing:
+        result['missing_readers'] = missing
     return result
 
 
-def execute_plan(readers, state, path, dry_run, pool, mapping_skips, mode):
+def execute_plan(readers, state, path, dry_run, pool, mapping_skips, missing, mode):
     writes = 0
     outcomes = {}
     try:
-        positions = observe(readers, state, pool, mapping_skips)
+        positions = observe(readers, state, pool, mapping_skips, missing)
         if state.get('pending'):
             reconcile(state, positions)
             if not dry_run:
@@ -91,14 +95,14 @@ def execute_plan(readers, state, path, dry_run, pool, mapping_skips, mode):
             private_json(path, state)
         if source is None:
             return {'status': 'skipped' if len(positions) < 2 else 'in_sync',
-                    'writes': 0, 'message': message}
+                    'writes': 0, 'message': message, 'saved_readers': list(positions)}
         if dry_run:
             return {'status': 'preview', 'writes': 0, 'source': source, 'targets': targets,
                     'message': 'Preview from ' + source}
         outcomes.update({key: 'kept' for key in positions
                          if key != source and key not in targets and key not in mapping_skips})
         for key, target in targets.items():
-            fresh = observe(readers, state, pool, mapping_skips)
+            fresh = observe(readers, state, pool, mapping_skips, missing)
             if fresh != positions:
                 return {'status': 'changed', 'writes': writes, 'outcomes': outcomes,
                         'message': 'A reader changed during sync. Try again.'}
@@ -109,7 +113,7 @@ def execute_plan(readers, state, path, dry_run, pool, mapping_skips, mode):
             private_json(path, state)
             writes += 1
             readers[key].write(target)
-            after = observe(readers, state, pool, mapping_skips)
+            after = observe(readers, state, pool, mapping_skips, missing)
             if key not in after or after[key].native != target:
                 raise ReadFailure(f'{key} saved position could not be verified.')
             state['receipts'][key] = receipt(after[key])
@@ -153,6 +157,7 @@ def sync_book(root, book, plugins, dry_run=False, *, mode='automatic'):
     if not existing and not dry_run and state.get('pending'):
         private_json(path, state)
     skipped = {}
+    missing = {}
     with ExitStack() as stack:
         readers = {}
         for key, plugin in plugins.items():
@@ -160,11 +165,16 @@ def sync_book(root, book, plugins, dry_run=False, *, mode='automatic'):
                 continue
             try:
                 session = stack.enter_context(plugin.reader(root, book))
-            except MissingProgress:
+            except MissingProgress as error:
+                missing[key] = str(error)
                 continue
             except UnsupportedMapping as error:
                 skipped[key] = str(error)
                 continue
             if session is not None:
                 readers[key] = session
-        return execute(readers, state, path, dry_run, skipped=skipped, mode=mode)
+            elif key == 'kindle':
+                missing[key] = 'No Kindle copy is linked. Open the book on Kindle, then run Find new books.'
+            elif key == 'libby':
+                missing[key] = 'No active matching audiobook loan was found.'
+        return execute(readers, state, path, dry_run, skipped=skipped, missing=missing, mode=mode)

@@ -78,8 +78,7 @@ def reader_session(root):
             try:
                 marker = libby.position(loan)
             except MissingProgress:
-                yield None
-                return
+                raise MissingProgress('No listening position is saved. Play the audiobook briefly in Libby, then sync your shelf.') from None
             player, url, timing = libby.open_player(loan)
             with closing(player):
                 coordinates = book.coordinates
