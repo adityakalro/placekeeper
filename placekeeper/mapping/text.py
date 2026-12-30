@@ -10,6 +10,7 @@ from array import array
 from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import compress
 import json
 from pathlib import Path
 import re
@@ -23,16 +24,31 @@ from placekeeper.storage import file_sha256
 PUNCTUATION = {'’': "'", '‘': "'", '“': '"', '”': '"', '\u00ad': ''}
 
 
-# Match runs of printable non-space ASCII (and non-whitespace controls)
-# together, while still normalizing each non-ASCII codepoint independently.
-TEXT_SPANS = re.compile(r'[\x00-\x08\x0e-\x1b!-\x7f]+|[^\x00-\x7f]')
+ASCII_WHITESPACE = bytes(code for code in range(128) if chr(code).isspace())
+ASCII_KEEP_MASK = bytes(not chr(code).isspace() for code in range(256))
+MIXED_TEXT_SPANS = re.compile(r'[\x00-\x7f]+|[^\x00-\x7f]')
+
+
+def ascii_spans(text, start):
+    # Cap temporary byte strings for EPUBs with very large text nodes.
+    for offset in range(0, len(text), 65536):
+        raw = text[offset:offset+65536].encode('ascii')
+        value = raw.translate(None, ASCII_WHITESPACE)
+        if value:
+            positions = range(start+offset, start+offset+len(raw))
+            if len(value) != len(raw):
+                positions = compress(positions, raw.translate(ASCII_KEEP_MASK))
+            yield value.decode('ascii'), positions
 
 
 def normalized_spans(text):
-    for match in TEXT_SPANS.finditer(text):
+    if text.isascii():
+        yield from ascii_spans(text, 0)
+        return
+    for match in MIXED_TEXT_SPANS.finditer(text):
         value = match[0]
         if value.isascii():
-            yield value, range(match.start(), match.end())
+            yield from ascii_spans(value, match.start())
         else:
             folded = ''.join(PUNCTUATION.get(char, char)
                              for char in unicodedata.normalize('NFKC', value)
@@ -72,8 +88,10 @@ class TextIndex:
             for value, offsets in normalized_spans(text):
                 if include_text:
                     run_chunks.append(value)
-                if check_range and not 0 <= first + offsets[0] <= first + offsets[-1] < 2**64:
-                    raise OverflowError('KFX coordinate is out of range')
+                if check_range:
+                    offsets = tuple(offsets)
+                    if not 0 <= first + offsets[0] <= first + offsets[-1] < 2**64:
+                        raise OverflowError('KFX coordinate is out of range')
                 if string or relative:
                     coordinates.values.extend(offsets)
                 else:

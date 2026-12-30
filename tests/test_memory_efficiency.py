@@ -43,6 +43,16 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(long_run.coordinates[0], 65736)
         self.assertEqual(long_run.coordinates.values.itemsize, 4)
 
+    def test_bulk_ascii_and_unicode_keep_original_text_offsets(self):
+        runs = [(' A\x1cB\tC\r\n D', 100), ('x\u00a0ﬁ\u00ady', 200)]
+        for include_text in (True, False):
+            indexed = TextIndex.make(runs, include_text=include_text)
+            self.assertEqual(indexed.text, 'ABCDxfiy' if include_text else '')
+            self.assertEqual(list(indexed.coordinates), [101, 103, 105, 109, 200, 202, 202, 204])
+        self.assertEqual(list(TextIndex.make([(' a', -1)]).coordinates), [0])
+        with self.assertRaises(OverflowError):
+            TextIndex.make([(' a', -2)])
+
     def test_readers_share_coordinates_and_release_drops_cached_index(self):
         book = Book('key', 'Title', 'edition', epub=Path('fixture.epub'))
         with patch('placekeeper.mapping.text.epub_index', side_effect=[
