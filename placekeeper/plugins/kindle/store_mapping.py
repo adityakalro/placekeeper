@@ -135,7 +135,7 @@ class StoreMapper:
     """Map within matching numbered chapters using Kindle location buckets."""
 
     def __init__(self, epub, table, *, epub_text=None):
-        self.epub = epub_text if epub_text is not None else epub_index(epub)
+        self.epub = epub_text if epub_text is not None else epub_index(epub, include_text=False)
         ebook = [(chapter_key(label), anchor) for label, anchor in epub_entries(epub, self.epub.coordinates)]
         kindle = [(chapter_key(label), location) for label, location in table['toc']]
         if any(type(location) is not int or not 1 <= location <= table['locations'] for _, location in kindle):

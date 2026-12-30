@@ -54,7 +54,7 @@ def validate_books(root, profiles):
 
 
 def validate_chapters(epub, timing):
-    coordinates = epub_index(epub).coordinates
+    coordinates = epub_index(epub, include_text=False).coordinates
     mapping = ChapterMap(epub, coordinates, timing)
     checked = 0
     for label, first, last, start, end in mapping.rows:

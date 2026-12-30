@@ -31,7 +31,7 @@ class Book:
         if self.epub is None:
             raise ValueError('This book has no EPUB coordinates')
         from placekeeper.mapping.text import epub_index
-        return epub_index(self.epub).coordinates
+        return epub_index(self.epub, include_text=False).coordinates
 
 
 @dataclass(frozen=True)

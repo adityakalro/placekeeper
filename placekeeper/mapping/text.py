@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 import unicodedata
 from zipfile import ZipFile
 
@@ -22,18 +23,22 @@ from placekeeper.storage import file_sha256
 PUNCTUATION = {'’': "'", '‘': "'", '“': '"', '”': '"', '\u00ad': ''}
 
 
-def normalized(text):
-    # Keep a source coordinate for every normalized character, including NFKC
-    # expansions. Ignoring whitespace handles inline tags and line wrapping.
-    for index, char in enumerate(text):
-        if char.isascii():
-            if not char.isspace():
-                yield char, index
-            continue
-        for c in unicodedata.normalize('NFKC', char):
-            c = PUNCTUATION.get(c, c)
-            if c and not c.isspace():
-                yield c, index
+# Match runs of printable non-space ASCII (and non-whitespace controls)
+# together, while still normalizing each non-ASCII codepoint independently.
+TEXT_SPANS = re.compile(r'[\x00-\x08\x0e-\x1b!-\x7f]+|[^\x00-\x7f]')
+
+
+def normalized_spans(text):
+    for match in TEXT_SPANS.finditer(text):
+        value = match[0]
+        if value.isascii():
+            yield value, range(match.start(), match.end())
+        else:
+            folded = ''.join(PUNCTUATION.get(char, char)
+                             for char in unicodedata.normalize('NFKC', value)
+                             if not char.isspace())
+            if folded:
+                yield folded, (match.start(),) * len(folded)
 
 
 @dataclass
@@ -42,37 +47,54 @@ class TextIndex:
     coordinates: Sequence
 
     @classmethod
-    def make(cls, runs):
+    def make(cls, runs, *, include_text=True):
         chunks, coordinates = [], Coordinates()
         for text, coordinate in runs:
-            first=coordinate(0)
-            start=len(coordinates)
-            string=isinstance(first,str)
-            if string:
-                prefix,zero=first.rsplit('.',1)
-                if zero!='0' or coordinate(1)!=prefix+'.1':
-                    raise ValueError('Unsupported text-node coordinate function')
-            if coordinates.string is not None and coordinates.string!=string:
+            relative = isinstance(coordinate, int)
+            first = coordinate if relative else coordinate(0)
+            string = isinstance(first, str)
+            if coordinates.string is None:
+                coordinates.string = string
+                coordinates.relative = relative
+                if string or relative:
+                    coordinates.values = array('H')
+            elif (coordinates.string, coordinates.relative) != (string, relative):
                 raise ValueError('Mixed coordinate domains')
-            coordinates.string=string
-            chars = []
-            append = coordinates.values.append
-            for char, offset in normalized(text):
-                chars.append(char)
-                try:
-                    append(offset if string else coordinate(offset))
-                except OverflowError:
-                    value = offset if string else coordinate(offset)
-                    if value < 0 or coordinates.values.typecode != 'I':
-                        raise
-                    coordinates.values = array('Q', coordinates.values)
-                    append = coordinates.values.append
-                    append(value)
-            chunks.append(''.join(chars))
-            if string and len(coordinates)>start:
+            if string:
+                prefix, zero = first.rsplit('.', 1)
+                if zero != '0' or coordinate(1) != prefix + '.1':
+                    raise ValueError('Unsupported text-node coordinate function')
+            start = len(coordinates)
+            if (string or relative) and len(text) > 65536 and coordinates.values.typecode == 'H':
+                coordinates.values = array('I', coordinates.values)
+            run_chunks = []
+            check_range = relative and (first < 0 or first + len(text) > 2**64)
+            for value, offsets in normalized_spans(text):
+                if include_text:
+                    run_chunks.append(value)
+                if check_range and not 0 <= first + offsets[0] <= first + offsets[-1] < 2**64:
+                    raise OverflowError('KFX coordinate is out of range')
+                if string or relative:
+                    coordinates.values.extend(offsets)
+                else:
+                    for offset in offsets:
+                        position = coordinate(offset)
+                        try:
+                            coordinates.values.append(position)
+                        except OverflowError:
+                            if position < 0 or coordinates.values.typecode != 'I':
+                                raise
+                            coordinates.values = array('Q', coordinates.values)
+                            coordinates.values.append(position)
+            if include_text:
+                chunks.append(''.join(run_chunks))
+            if len(coordinates) > start and (string or relative):
                 coordinates.starts.append(start)
-                coordinates.prefixes.append(prefix)
-                coordinates.nodes[prefix]=(start,len(coordinates))
+                if string:
+                    coordinates.prefixes.append(prefix)
+                    coordinates.nodes[prefix] = (start, len(coordinates))
+                else:
+                    coordinates.bases.append(first)
         return cls(''.join(chunks), coordinates)
 
     def unique_match(self, other, index):
@@ -101,6 +123,8 @@ class Coordinates(Sequence):
         self.prefixes=[]
         self.nodes={}
         self.string=None
+        self.relative=False
+        self.bases=[]
 
     def __len__(self):return len(self.values)
 
@@ -110,8 +134,9 @@ class Coordinates(Sequence):
         if index<0:index+=len(self)
         if not 0<=index<len(self):raise IndexError('Coordinate index out of range')
         value=self.values[index]
-        if not self.string:return value
+        if not self.string and not self.relative:return value
         node=bisect_right(self.starts,index)-1
+        if self.relative:return self.bases[node]+value
         return f'{self.prefixes[node]}.{value}'
 
     def __eq__(self,other):
@@ -128,6 +153,8 @@ class Coordinates(Sequence):
                 if index<min(stop,high) and self.values[index]==int(offset):return index
             except (ValueError,KeyError,AttributeError):pass
             raise ValueError('Coordinate is absent')
+        if self.relative:
+            return super().index(value, start, stop)
         return self.values.index(value,start,stop)
 
     def at_or_after(self,value):
@@ -144,7 +171,7 @@ class Coordinates(Sequence):
         except ValueError:return False
 
 
-def epub_index(path):
+def epub_index(path, *, include_text=True):
     def runs():
         with ZipFile(path) as z:
             _, _, _, files = package(z)
@@ -152,7 +179,7 @@ def epub_index(path):
                 prefix = f'/body/DocFragment[{fragment}]/body'
                 for xpath, text in text_runs(body(z, filename), prefix):
                     yield text, lambda offset, path=xpath: f'{path}.{offset}'
-    return TextIndex.make(runs())
+    return TextIndex.make(runs(), include_text=include_text)
 
 
 def kfx_index(path):
@@ -160,7 +187,7 @@ def kfx_index(path):
     positions = [r['position'] for r in data if r['type'] == 1]
     if positions != sorted(positions):
         raise ValueError('KFX content is not in monotonic reading order')
-    return TextIndex.make((r['content'], lambda o, p=r['position']: p+o)
+    return TextIndex.make((r['content'], r['position'])
                           for r in data if r['type'] == 1)
 
 
@@ -170,7 +197,6 @@ def epub_position_details(path, xpointer):
 The XPath remains authoritative. This is a layout-independent estimate for
 firmware that has not built a pagination cache for the destination chapter.
 """
-    import re
     match = re.fullmatch(r'/body/DocFragment\[(\d+)\]/body(.*)/text\(\)\[(\d+)\]\.(\d+)', xpointer)
     if not match:
         raise ValueError('Unsupported EPUB XPointer')
@@ -190,12 +216,13 @@ firmware that has not built a pagination cache for the destination chapter.
                 raise ValueError('Text offset exceeds node length')
             found = before+offset
         before += len(text)
-    if found is None or not before or not sum(sizes):
+    total_size = sum(sizes)
+    if found is None or not before or not total_size:
         raise ValueError('No visible text at the requested coordinate')
     fraction = found/before
     return {'spine': spine_index, 'visible_text_offset': found,
             'chapter_text_fraction': fraction,
-            'percentage': (sum(sizes[:spine_index])+sizes[spine_index]*fraction)/sum(sizes),
+            'percentage': (sum(sizes[:spine_index])+sizes[spine_index]*fraction)/total_size,
             'percentage_method': 'EPUB spine XHTML byte weights and chapter visible-text fraction; fallback only'}
 
 
@@ -215,15 +242,15 @@ def anchor_from_percentage(path, coordinates, fraction):
                 continue
             chapter = body(archive, href)
             prefix = f'/body/DocFragment[{fragment}]/body'
-            length = sum(len(text) for _, text in text_runs(chapter, prefix))
-            offset = int(remaining / size * length)
-            for xpath, text in text_runs(chapter, prefix):
-                if offset < len(text) and xpath in coordinates.nodes:
+            runs = [(xpath, len(text)) for xpath, text in text_runs(chapter, prefix)]
+            offset = int(remaining / size * sum(length for _, length in runs))
+            for xpath, length in runs:
+                if offset < length and xpath in coordinates.nodes:
                     low, high = coordinates.nodes[xpath]
                     index = bisect_left(coordinates.values, offset, low, high)
                     if index < high:
                         return index
-                offset = max(0, offset - len(text))
+                offset = max(0, offset - length)
             # A blank chapter or trailing whitespace maps to the next readable run.
             remaining = 0
     return len(coordinates) - 1
@@ -242,12 +269,8 @@ class Mapper:
             raise ValueError('Location table has missing location numbers')
 
     def from_xpointer(self, xpointer):
-        try:
-            index = self.epub.coordinates.index(xpointer)
-        except ValueError:
-            # Whitespace may have been removed. Snap forward within this text
-            # node only, never silently switch to a different paragraph.
-            index=self.epub.coordinates.at_or_after(xpointer)
+        # Skip whitespace within the same text node.
+        index = self.epub.coordinates.at_or_after(xpointer)
         matched = index if self.identical else self.epub.unique_match(self.kfx, index)
         pid = self.kfx.coordinates[matched]
         location = bisect_right(self.starts, pid)

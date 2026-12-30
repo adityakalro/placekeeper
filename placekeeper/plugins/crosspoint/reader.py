@@ -1,4 +1,5 @@
 """CrossPoint progress in the verified EPUB's text coordinates."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from functools import cache
 import json
@@ -8,7 +9,7 @@ from zipfile import BadZipFile, ZipFile
 import httpx
 
 from placekeeper.errors import MissingProgress, UnsupportedMapping
-from placekeeper.mapping.epub import body, children, package
+from placekeeper.mapping.epub import body, package, text_runs
 from placekeeper.mapping.text import anchor_from_percentage, epub_position_details
 from placekeeper.plugins.contracts import Observation
 from placekeeper.plugins.transport import check_write, json_reader
@@ -19,19 +20,6 @@ from .client import (binary_document, crosspoint_progress, document_catalog, is_
 
 def image_anchor(epub, coordinates, image):
     """Resolve a verified image to the first indexed text after it."""
-    def events(element, path):
-        if path == image:
-            yield None
-        node = int(bool(element.text))
-        if node:
-            yield f'{path}/text()[{node}]'
-        for child, child_path, tag in children(element, path):
-            if tag not in ('style', 'script'):
-                yield from events(child, child_path)
-            if child.tail:
-                node += 1
-                yield f'{path}/text()[{node}]'
-
     fragment = int(image.split('[', 1)[1].split(']', 1)[0])
     found = False
     with ZipFile(epub) as archive:
@@ -40,8 +28,8 @@ def image_anchor(epub, coordinates, image):
             if index != fragment and not found:
                 break
             prefix = f'/body/DocFragment[{index}]/body'
-            for path in events(body(archive, files[index - 1]), prefix):
-                if path is None:
+            for path, text in text_runs(body(archive, files[index - 1]), prefix, marker=image):
+                if text is None:
                     found = True
                 elif found and path in coordinates.nodes:
                     return coordinates.nodes[path][0]
@@ -51,13 +39,16 @@ def image_anchor(epub, coordinates, image):
 class CrossPointReader:
     parallel_reads = True
 
-    def __init__(self, client, headers, document, epub, coordinates):
+    def __init__(self, client, headers, document, epub, coordinates, pool=None):
         self.client, self.headers, self.document = client, headers, document
         self.epub, self.coordinates = epub, coordinates
         self.content_document = binary_document(epub)
         self.resolve_document = None
         self.documents = (document,)
         self.get = json_reader(client, missing_status=404)
+        self.pool = pool
+        self.ambiguity = None
+        self.anchors = {}
 
     def read(self, hint):
         pending = hint.get('pending')
@@ -68,9 +59,8 @@ class CrossPointReader:
                 fallback = self.document
                 try:
                     metadata_document = self.resolve_document()
-                except UnsupportedMapping:
-                    if not any(self.record(key) for key in (self.content_document, fallback)):
-                        raise
+                except UnsupportedMapping as error:
+                    self.ambiguity = error
                     metadata_document = fallback
                 self.documents = tuple(dict.fromkeys(
                     (self.content_document, metadata_document, fallback)))
@@ -78,9 +68,10 @@ class CrossPointReader:
 
         documents = (pending['before'].get('document', self.document),) if pending else self.documents
         positions = []
-        unsupported = None
-        for document in documents:
-            data = self.record(document)
+        unsupported = self.ambiguity
+        records = (self.pool.map(self.record, documents) if self.pool is not None and len(documents) > 1
+                   else map(self.record, documents))
+        for document, data in zip(documents, records):
             if not data:
                 continue
             try:
@@ -109,13 +100,20 @@ class CrossPointReader:
             if not self.coordinates:
                 raise UnsupportedMapping('X4 Auto-push requires readable EPUB text.')
             native = f'crosspoint-autopush:{float(fraction)}'
-            anchor = anchor_from_percentage(self.epub, self.coordinates, fraction)
         else:
             native = crosspoint_progress(data, document)
-            if '/text()[' in native:
+            fraction = None
+        cached = self.anchors.get(document)
+        if cached is not None and cached[0] == native:
+            anchor = cached[1]
+        else:
+            if fraction is not None:
+                anchor = anchor_from_percentage(self.epub, self.coordinates, fraction)
+            elif '/text()[' in native:
                 anchor = self.coordinates.at_or_after(native)
             else:
                 anchor = image_anchor(self.epub, self.coordinates, native)
+            self.anchors[document] = native, anchor
         stamp = data.get('timestamp')
         if type(stamp) in (int, float) and stamp >= 100_000_000_000:
             stamp /= 1000
@@ -144,11 +142,12 @@ def reader_session(root):
             credentials = json.loads((root/'crosspoint-auth.json').read_text())
             headers = {'x-auth-user': credentials['username'], 'x-auth-key': credentials['auth_key']}
             client = stack.enter_context(httpx.Client(timeout=20, follow_redirects=False))
-            return client, headers
+            pool = stack.enter_context(ThreadPoolExecutor(max_workers=3))
+            return client, headers, pool
 
         @cache
         def catalog():
-            client, headers = connect()
+            client, headers, _ = connect()
             return document_catalog(json_reader(client, missing_status=404), headers)
 
         @contextmanager
@@ -158,8 +157,8 @@ def reader_session(root):
                 yield None
                 return
             coordinates = book.coordinates
-            client, headers = connect()
-            opened = CrossPointReader(client, headers, binding, book.epub, coordinates)
+            client, headers, pool = connect()
+            opened = CrossPointReader(client, headers, binding, book.epub, coordinates, pool)
 
             def resolve():
                 try:

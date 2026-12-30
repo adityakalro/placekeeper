@@ -32,14 +32,16 @@ def children(element, xpath):
         yield child, f'{xpath}/{tag}[{counts[tag]}]', tag
 
 
-def text_runs(element, xpath):
+def text_runs(element, xpath, *, marker=None):
+    if marker is not None and xpath == marker:
+        yield xpath, None
     node = 0
     if element.text:
         node += 1
         yield f'{xpath}/text()[{node}]', element.text
     for child, child_path, tag in children(element, xpath):
         if tag not in ('style', 'script'):
-            yield from text_runs(child, child_path)
+            yield from text_runs(child, child_path, marker=marker)
         if child.tail:
             node += 1
             yield f'{xpath}/text()[{node}]', child.tail

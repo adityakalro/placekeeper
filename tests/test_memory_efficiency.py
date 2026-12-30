@@ -33,6 +33,16 @@ class MemoryTests(unittest.TestCase):
         with self.assertRaises(OverflowError):
             TextIndex.make([('a', lambda n: -1)])
 
+    def test_relative_coordinates_keep_exact_offsets_and_promote_when_needed(self):
+        compact = TextIndex.make([('A ﬁ–B', 2**32), ('C', 2**32 + 100)])
+        self.assertEqual(compact.text, 'Afi–BC')
+        self.assertEqual(list(compact.coordinates),
+                         [2**32, 2**32+2, 2**32+2, 2**32+3, 2**32+4, 2**32+100])
+        self.assertEqual(compact.coordinates.values.itemsize, 2)
+        long_run = TextIndex.make([(' ' * 65536 + 'x', 200)])
+        self.assertEqual(long_run.coordinates[0], 65736)
+        self.assertEqual(long_run.coordinates.values.itemsize, 4)
+
     def test_readers_share_coordinates_and_release_drops_cached_index(self):
         book = Book('key', 'Title', 'edition', epub=Path('fixture.epub'))
         with patch('placekeeper.mapping.text.epub_index', side_effect=[
