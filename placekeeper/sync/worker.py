@@ -74,9 +74,23 @@ def run_worker(root, job, notify, *, dry_run=False, timeout=900, book_id=None):
                 process.wait()
 
 
+def manual_action(root, data):
+    # Keep book indexes and optional plugin imports out of the long-running server.
+    try:
+        process = subprocess.run([sys.executable, '-m', __name__, 'manual', '--data-root', str(root)],
+                                 cwd=ROOT, input=json.dumps(data).encode(), stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, check=True, timeout=90)
+        result = json.loads(process.stdout)['result']
+    except (subprocess.SubprocessError, KeyError, ValueError):
+        raise ReadFailure('Checkpoint unavailable. Reopen the book and check the EPUB or installation.') from None
+    if 'error' in result:
+        raise ValueError(result['error'])
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('job', choices=('progress', 'discovery', 'email'))
+    parser.add_argument('job', choices=('progress', 'discovery', 'email', 'manual'))
     parser.add_argument('--data-root', type=Path, required=True)
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--book-id')
@@ -95,8 +109,21 @@ def main():
         return
 
     from placekeeper.plugins.registry import installed
-    from placekeeper.sync.job import refresh_libraries, run_books
     plugins = {key: plugin for key, plugin in installed().items() if plugin.connected(args.data_root)}
+    if args.job == 'manual':
+        from placekeeper.storage import onboarding_lock
+        data = json.load(sys.stdin)
+        plugin = plugins.get(data.get('service'))
+        try:
+            if not plugin or not plugin.manual:
+                raise ValueError('Enable manual checkpoints in Setup first.')
+            with onboarding_lock(args.data_root):
+                result = plugin.manual(args.data_root, data)
+        except ValueError as error:
+            result = {'error': str(error)}
+        emit(result=result)
+        return
+    from placekeeper.sync.job import refresh_libraries, run_books
     result = (refresh_libraries(args.data_root, plugins) if args.job == 'discovery'
               else run_books(args.data_root, plugins, lambda phase: emit(phase=phase), dry_run=args.dry_run))
     emit(result=result)

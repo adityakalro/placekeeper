@@ -332,7 +332,8 @@ def handler_for(jobs,hosts,networks):
                 from placekeeper.plugins.library.storage import records
                 books=records(jobs.root,include_acsm=True)
                 from placekeeper.plugins.kindle.email_delivery import library_status
-                self.send(200,{'books':books,'kindle_email':library_status(jobs.root,[book for book in books if book.get('format') != 'acsm'])})
+                manual = [key for key, plugin in jobs.connections.plugins.items() if plugin.manual and plugin.connected(jobs.root)]
+                self.send(200,{'books':books,'manual':manual,'kindle_email':library_status(jobs.root,[book for book in books if book.get('format') != 'acsm'])})
             elif self.path=='/api/kindle-email':
                 from placekeeper.plugins.kindle.email_delivery import settings
                 self.send(200,settings(jobs.root))
@@ -361,16 +362,22 @@ def handler_for(jobs,hosts,networks):
                 return
             try:
                 size=int(self.headers.get('Content-Length','0'))
-                if not 0<size<=8192:raise ValueError('Invalid request size')
+                if not 0<size<=(65536 if self.path == '/api/manual' else 8192):raise ValueError('Invalid request size')
                 data=json.loads(self.rfile.read(size))
                 if not isinstance(data,dict):raise ValueError('Invalid request')
             except (ValueError,UnicodeError):self.send(400,{'error':'Invalid request'});return
-            if self.path in ('/api/kindle-email','/api/library/send-kindle','/api/library/delete'):
-                from placekeeper.plugins.kindle.email_delivery import configure
+            if self.path in ('/api/manual','/api/kindle-email','/api/library/send-kindle','/api/library/delete'):
                 if not jobs.lock.acquire(blocking=False):
                     self.send(409,{'error':'Wait for the current job to finish.'});return
                 try:
-                    if self.path=='/api/kindle-email':result=configure(jobs.root,data)
+                    if self.path == '/api/manual':
+                        from placekeeper.sync.worker import manual_action
+                        if not isinstance(data.get('service'), str):
+                            raise ValueError('Choose a manual service.')
+                        result = manual_action(jobs.root, data)
+                    elif self.path=='/api/kindle-email':
+                        from placekeeper.plugins.kindle.email_delivery import configure
+                        result=configure(jobs.root,data)
                     elif self.path == '/api/library/delete':
                         from placekeeper.plugins.library.storage import delete_upload
                         with onboarding_lock(jobs.root):

@@ -86,7 +86,7 @@ async function act(panel,button,action,data){
   panel.message.textContent='Working…';panel.message.classList.remove('error');
   try{
     const result=await call('/api/setup',{...data,service:panel.key,action});
-    panel.message.textContent=result.connected===true?'Connected.':action==='disconnect'?'Disconnected.':'';
+    panel.message.textContent=panel.manual?(result.connected?'Enabled.':'Disabled.'):result.connected===true?'Connected.':action==='disconnect'?'Disconnected.':'';
     showInstructions(panel,result);
     panel.completed=action==='disconnect'||result.connected?null:action;
     await refresh();
@@ -127,11 +127,11 @@ function createPanel(key,service){
   const title=element('div','','service-title');
   const state=element('span','','service-state');
   title.append(element('h2',service.label),state);
-  const panel={key,state,completed:null,instructions:element('div'),message:element('p','','muted setup-feedback')};
+  const panel={key,state,manual:service.manual,completed:null,instructions:element('div'),message:element('p','','muted setup-feedback')};
   panel.message.setAttribute('role','status');
   const disconnect=element('button','Disconnect','primary secondary');
   disconnect.onclick=()=>{
-    if(window.confirm('Disconnect this service from Placekeeper?'))act(panel,disconnect,'disconnect',{confirm:true});
+    if(window.confirm(service.manual?'Disable checkpoints and keep local positions?':'Disconnect this service from Placekeeper?'))act(panel,disconnect,'disconnect',{confirm:true});
   };
   panel.disconnect=disconnect;
   panel.forms=(service.actions||[]).map(spec=>actionForm(panel,spec));
@@ -192,9 +192,9 @@ async function refresh(){
   for(const [key,service] of Object.entries(status.services)){
     if(!panels.has(key))panels.set(key,createPanel(key,service));
     const panel=panels.get(key);
-    panel.state.textContent=service.connected?'Connected':'Not connected';
+    panel.state.textContent=service.manual?(service.connected?'Enabled':'Disabled'):service.connected?'Connected':'Not connected';
     panel.disconnect.hidden=!service.can_disconnect;
-    panel.disconnect.textContent=service.connected?'Disconnect':'Reset setup';
+    panel.disconnect.textContent=service.manual?'Disable':service.connected?'Disconnect':'Reset setup';
     for(const {form,spec} of panel.forms)
       form.hidden=service.connected||Boolean(spec.after&&spec.after!==panel.completed);
   }

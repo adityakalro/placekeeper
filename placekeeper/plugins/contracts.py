@@ -68,6 +68,8 @@ class Plugin:
     catalog_requires: tuple[str, ...] = ()
     reader_session: Callable | None = None  # (root) -> context manager yielding a job-scoped reader factory
 
+    manual: Callable | None = None  # explicit per-upload checkpoint action, never scheduled
+
     def catalog_ready(self, connected):
         return self.books is not None and all(key in connected for key in self.catalog_requires)
 

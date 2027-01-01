@@ -310,6 +310,101 @@ function bookAction(icon, label, book){
   control.innerHTML = `<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${libraryIcons[icon]}"/></svg>`;
   return control;
 }
+function everandPanel(book, body, title){
+  const toggle=document.createElement('button');
+  toggle.className='primary secondary';
+  toggle.textContent='Everand checkpoints';
+  title.append(toggle);
+  const row=document.createElement('tr'), panel=document.createElement('td');
+  row.hidden=true;
+  panel.colSpan=2;
+  row.append(panel);
+  body.append(row);
+  const request=data=>call('/api/manual',{service:'everand',id:book.id,...data});
+  function coverage(s){
+    const missing=[...s.unmatched,...s.other_unmatched];
+    return s.matched+'/'+s.total+' EPUB sections, '+s.matched+'/'+s.other_total+
+      ' Everand sections · '+(100*s.coverage).toFixed(1)+'% of EPUB text'+
+      (missing.length?' · Unmatched: '+missing.join(', '):'');
+  }
+  function invalidate(){
+    for(const status of panel.querySelectorAll('[role=status]'))status.textContent='';
+  }
+  function editor(kind, checkpoint){
+    const audio=kind==='audio', name=audio?'Audiobook':'Ebook';
+    const form=document.createElement('fieldset');
+    form.innerHTML=`<legend>${name}</legend>
+      <p class="saved"></p>
+      <button class="primary secondary" type="button" value="headings">Start with EPUB headings</button>
+      <label>All sections in order, one per line${audio?' with each duration in seconds first':''}
+        <textarea rows="4" placeholder="${audio?'600 Chapter 1&#10;900 Chapter 2':'Chapter 1&#10;Chapter 2'}"></textarea>
+      </label>
+      <label>Section number in this list (starts at 1)<input type="number" min="1" step="1"></label>
+      <label>${audio?'Seconds elapsed in section':'Percent into section (0–99.99)'}<input type="number" min="0" step="${audio?'1':'0.01'}"></label>
+      <label class="check"><input type="checkbox">I verified access, edition and section order in Everand.</label>
+      <div class="actions">
+        <button class="primary" type="button" value="save">Save locally</button>
+        <button class="primary secondary" type="button" value="preview">Preview here from ${audio?'ebook':'audio'}</button>
+        <button class="primary secondary" type="button" value="clear">Clear local position</button>
+      </div><p role="status"></p>`;
+    const [section,offset,confirmed]=form.querySelectorAll('input');
+    const toc=form.querySelector('textarea'), message=form.querySelector('[role=status]');
+    function display(item){
+      form.querySelector('.saved').textContent=item?
+        item.position+' → EPUB '+item.epub+' · '+coverage(item.summary):'No local position';
+      toc.value=item?.toc||'';
+      section.value=item?.section??1;
+      offset.value=item?item.offset/(audio?1:100):0;
+      form.querySelector('[value=clear]').hidden=!item;
+    }
+    display(checkpoint);
+    form.addEventListener('input',event=>{
+      invalidate();
+      if(event.target===toc)confirmed.checked=false;
+    });
+    form.addEventListener('click',async event=>{
+      if(event.target.tagName!=='BUTTON')return;
+      const action=event.target.value;
+      if(action==='headings'&&toc.value&&!confirm('Replace this draft list with EPUB headings?'))return;
+      if(action==='clear'&&!confirm('Clear this local '+name.toLowerCase()+' position and section list?'))return;
+      if(action==='save'&&(!offset.value||!offset.checkValidity())){
+        message.textContent='Check the section offset.';return;
+      }
+      invalidate();
+      message.textContent='Working…';
+      for(const field of panel.querySelectorAll('fieldset'))field.disabled=true;
+      try{
+        const result=await request({action,format:kind,toc:toc.value,confirmed:confirmed.checked,
+          section:section.valueAsNumber,offset:audio?offset.valueAsNumber:Math.round(offset.valueAsNumber*100)});
+        if(action==='headings'){
+          toc.value=result.headings.map(label=>(audio?'? ':'')+label).join('\n');
+          section.value=1;offset.value=0;
+          message.textContent='Check and edit every heading against Everand.'+(audio?' Replace each ? with that section’s duration in seconds.':'');
+        }else if(action==='preview'){
+          message.textContent='Estimated target · '+result.target+' · '+coverage(result.summary)+'. Move there in Everand yourself.';
+        }else{
+          display(result.saved[kind]);
+          message.textContent=action==='clear'?'Cleared locally.':'Saved locally.';
+        }
+        confirmed.checked=false;
+      }catch(error){message.textContent=error.message;}
+      finally{for(const field of panel.querySelectorAll('fieldset'))field.disabled=false;}
+    });
+    return form;
+  }
+  toggle.onclick=async()=>{
+    row.hidden=!row.hidden;
+    if(row.hidden||panel.querySelector('fieldset'))return;
+    toggle.disabled=true;
+    panel.textContent='Loading…';
+    try{
+      const {saved}=await request({action:'open'});
+      panel.textContent='Manual only. Sign in with Google in Everand. If access expires, renew it there. Never enter passwords or cookies here. Preview leaves both positions unchanged.';
+      panel.append(editor('ebook',saved.ebook),editor('audio',saved.audio));
+    }catch(error){panel.textContent=error.message;}
+    finally{toggle.disabled=false;}
+  };
+}
 async function loadLibrary(){
   const message=document.getElementById('libraryMessage'),table=document.getElementById('libraryTable');
   try{
@@ -355,6 +450,7 @@ async function loadLibrary(){
       row.append(title, action);
       body.append(row);
       if (book.format === 'acsm') continue;
+      if(result.manual?.includes('everand'))everandPanel(book, body, title);
       const delivery=result.kindle_email||{},state=(delivery.deliveries||{})[book.id]||'not_sent';
       const pending = state === 'uncertain' || state === 'sending';
       const send = bookAction(state === 'sent' ? 'sent' : pending ? 'pending' : 'send',

@@ -58,7 +58,7 @@ class PairCatalogTests(unittest.TestCase):
                     return httpx.Response(404)
 
                 client = httpx.Client(transport=httpx.MockTransport(respond))
-                with patch('placekeeper.plugins.library.books.active_loans', return_value=[loan]), \
+                with patch('placekeeper.plugins.kindle.loan_discovery.active_loans', return_value=[loan]), \
                         patch('placekeeper.plugins.kindle.loan_discovery.httpx.Client', return_value=client):
                     report = discover(root, {'library', 'libby', 'crosspoint'})
                 self.assertEqual([item['title'] for item in report['matches']], [record['title']])
@@ -93,7 +93,7 @@ class PairCatalogTests(unittest.TestCase):
             source.books.return_value = [record]
             source.download.return_value = epub
             loan = {'id': 'loan', 'title': 'Sample', 'firstCreatorName': 'Author'}
-            with patch('placekeeper.plugins.library.books.LibrarySource', return_value=source),                     patch('placekeeper.plugins.library.books.active_loans', return_value=[loan]),                     patch('placekeeper.plugins.library.books.x4_loans', return_value=[record]):
+            with patch('placekeeper.plugins.library.source.LibrarySource', return_value=source),                     patch('placekeeper.plugins.kindle.loan_discovery.active_loans', return_value=[loan]),                     patch('placekeeper.plugins.kindle.loan_discovery.x4_loans', return_value=[record]):
                 report = discover(root, {'library', 'libby', 'crosspoint'})
                 discover(root, {'library', 'libby', 'crosspoint'})
                 self.assertEqual(source.download.call_count, 1)

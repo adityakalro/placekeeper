@@ -19,3 +19,7 @@ The [fourth reader test](../tests/test_plugin_engine.py) installs a temporary pl
 .venv/bin/python -m placekeeper.sync.preview
 .venv/bin/python -m unittest discover -s tests -v
 ```
+
+## Manual actions and idle cost
+
+Keep package initializers and descriptors lightweight. Put optional imports behind deferred callbacks and check prerequisites before loading clients. A manual-only service supplies a deferred `manual(root, data)` callback and an enable marker, with no reader, reader session, books or discovery callback. Only enabled manual IDs appear in the library response. The CSRF-protected manual route sends one request through stdin to a short-lived worker. The worker checks the marker and holds the upload lock. It exits after the response, releasing the index. Descriptors and marker checks still have a small cost. No per-plugin timer, background connection or persistent worker is needed.

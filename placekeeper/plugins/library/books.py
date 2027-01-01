@@ -6,15 +6,15 @@ from pathlib import Path
 
 from placekeeper.errors import ReadFailure
 from placekeeper.plugins.contracts import Book
-from placekeeper.plugins.kindle.loan_discovery import MetadataIndex, active_loans, loan_authors, x4_loans
 from placekeeper.storage import file_sha256, private_json
-from placekeeper.plugins.library.source import LibrarySource
-from .storage import book_path
 
 
 def discover(root, connected):
     if not {'crosspoint', 'libby'} <= connected:
         return {}
+    from .storage import book_path
+    from placekeeper.plugins.library.source import LibrarySource
+    from placekeeper.plugins.kindle.loan_discovery import MetadataIndex, active_loans, loan_authors, x4_loans
     registry_path = root/'reader-books.json'
     saved = json.loads(registry_path.read_text()) if registry_path.exists() else {'books': []}
     previous = {entry['id']: entry for entry in saved['books']}

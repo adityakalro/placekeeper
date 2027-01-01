@@ -294,3 +294,7 @@ No scheduled job sends or retries email.
 Email delivery runs in a short-lived process and exits after each button action,
 so attachment buffers are not retained in the web server. A send has a three-minute
 deadline; an interrupted or uncertain send remains protected against duplicates.
+
+## Everand
+
+Enable [manual Everand checkpoints](docs/everand.md) in Setup to keep separate ebook and audiobook positions on one uploaded EPUB. Preview a handoff and move there yourself in Everand. No sign-in or background access is required by Placekeeper.
