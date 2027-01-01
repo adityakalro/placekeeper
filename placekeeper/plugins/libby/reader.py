@@ -5,6 +5,7 @@ from placekeeper.errors import MissingProgress, UnsupportedMapping
 from placekeeper.mapping.chapters import ChapterMap
 from placekeeper.plugins.contracts import Observation
 from .client import Libby, elapsed
+from .aliases import read_aliases
 
 AUDIO_TOLERANCE_MS = 60_000
 
@@ -24,7 +25,7 @@ class LibbyReader:
         try:
             coordinate, _ = self.chapters.to_text(native)
         except ValueError:
-            if native < self.chapters.rows[0][3]:
+            if native == 0 or native < next((start for _, start in self.timing.get('chapters', ())), 0):
                 coordinate = self.coordinates[0]
             elif native == self.timing['duration']:
                 coordinate = self.coordinates[-1]
@@ -83,8 +84,9 @@ def reader_session(root):
             with closing(player):
                 coordinates = book.coordinates
                 try:
-                    chapters = ChapterMap(book.epub, coordinates, timing)
-                except ValueError:
+                    aliases = read_aliases(root, book.epub, timing)
+                    chapters = ChapterMap(book.epub, coordinates, timing, aliases=aliases)
+                except (ValueError, OSError):
                     raise UnsupportedMapping('Libby and the ebook could not be aligned by chapter.') from None
                 yield LibbyReader(libby, loan, player, url, timing, chapters, coordinates, marker)
 

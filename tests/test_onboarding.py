@@ -195,6 +195,58 @@ class OnboardingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'content fingerprint differs'):
             load_profile(entry['path'], expected_sha256=entry['sha256'])
 
+    def _seed_old_section_profile(self, *, invalid=False):
+        self.engine().run_once()
+        engine = self.engine()
+        job = engine.state['jobs'][DOC]
+        path = Path(job['profile'])
+        profile = json.loads(path.read_text())
+        folder = path.parent/'map'
+        private_json(folder/'source.json', {'sha256': file_hash(path.parent/(DOC+'.azw8'))})
+        toc = [['Checkpoint 1', 2 if invalid else 1], ['Checkpoint 4', 118]]
+        chapters = folder/'chapters.json'
+        private_json(chapters, {'locations':157, 'toc':toc})
+        files = {'epub':job['files']['epub'],
+                 'chapters':{'path':str(chapters), 'sha256':file_hash(chapters)}}
+        profile.update(files=files, schema_version=3, kind='PDOC')
+        private_json(path, profile)
+        job.update(files=files, profile_sha256=file_hash(path))
+        private_json(engine.state_path, engine.state)
+        return job
+
+    def test_cached_upgrade_preserves_edition_and_does_not_redownload(self):
+        from placekeeper.plugins.kindle.legacy_catalog import books
+        old = self._seed_old_section_profile()
+        old_path = Path(old['profile'])
+        original = old_path.read_bytes()
+        report = self.engine().run_once()
+        job = self.engine().state['jobs'][DOC]
+        self.assertEqual(report['matches'][0]['kindle_sections']['matched'], 4)
+        self.assertEqual(old_path.read_bytes(), original)
+        self.assertNotEqual(job['profile'], old['profile'])
+        with patch('placekeeper.plugins.kindle.onboarding.section_table') as rebuild:
+            self.engine().run_once()
+            rebuild.assert_not_called()
+        self.assertEqual(self.downloads, 1)
+        self.assertEqual(self.source.download_count, 1)
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root)/'onboarding').symlink_to(self.root, target_is_directory=True)
+            book = next(books(Path(root)))
+            self.assertEqual(book.edition, ':'.join(old['files'][k]['sha256'] for k in ('epub','chapters')))
+            mapper = book.load_mapper()
+            self.assertEqual(mapper.from_xpointer(mapper.epub.coordinates[7710])['kindle_location'], 78)
+            Path(job['files']['content']['path']).write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'fingerprint'):
+                book.load_mapper()
+
+    def test_cached_upgrade_keeps_last_good_profile_if_old_locations_differ(self):
+        old = self._seed_old_section_profile(invalid=True)
+        result = self.engine().run_once()
+        self.assertTrue(result['matches'][0]['section_upgrade_pending'])
+        self.assertEqual(self.engine().state['jobs'][DOC]['profile_sha256'], old['profile_sha256'])
+        registry = json.loads((self.root/'ready-profiles.json').read_text())
+        self.assertEqual(registry['profiles'][0]['path'], old['profile'])
+
     def test_epub_arriving_later_is_automatically_retried(self):
         items=self.source.items;self.source.items=[]
         first=self.engine().run_once()

@@ -7,28 +7,36 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 from placekeeper.mapping.epub import anchor_paths, body, package, resolve
+from placekeeper.mapping.sections import SectionMap, chapter_key
 
 
-def chapter_key(label):
-    label = unicodedata.normalize('NFKC', label).casefold().strip()
-    match = re.search(r'\bchapter\s+([\w-]+(?:\s+(?:one|two|three|four|five|six|seven|eight|nine))?)', label)
-    value = (match[1] if match else label).replace('-', ' ')
-    small = 'zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen'.split()
-    tens = {'twenty': 20, 'thirty': 30, 'forty': 40, 'fifty': 50,
-            'sixty': 60, 'seventy': 70, 'eighty': 80, 'ninety': 90}
-    if value.isdecimal():
-        return 'chapter ' + str(int(value))
-    if value in small:
-        return 'chapter ' + str(small.index(value))
-    words = value.split()
-    if words and words[0] in tens and (len(words) == 1 or
-                                      (len(words) == 2 and words[1] in small[1:10])):
-        units = small.index(words[1]) if len(words) == 2 else 0
-        return 'chapter ' + str(tens[words[0]] + units)
-    return re.sub(r'[^\w]+', '', label)
+def _toc_links(tree, html):
+    parents = {child: node for node in tree.iter() for child in node}
+    if html:
+        items = tree.findall('.//{*}a')
+        def link(item):
+            return ''.join(item.itertext()).strip(), item.get('href')
+    else:
+        items = tree.findall('.//{*}navPoint')
+        def link(item):
+            return item.find('{*}navLabel/{*}text').text.strip(), item.find('{*}content').get('src')
+    for item in items:
+        ancestors = []
+        node = parents.get(item)
+        while node is not None:
+            if html and node.tag.rsplit('}', 1)[-1] == 'li':
+                parent = node.find('{*}a')
+                if parent is None:
+                    parent = node.find('{*}span')
+                if parent is not None and parent is not item:
+                    ancestors.append(link(parent)[0])
+            elif not html and node.tag.rsplit('}', 1)[-1] == 'navPoint':
+                ancestors.append(link(node)[0])
+            node = parents.get(node)
+        yield *link(item), tuple(reversed(ancestors))
 
 
-def epub_entries(epub, coordinates):
+def epub_entries(epub, coordinates, *, hierarchy=False):
     with ZipFile(epub) as book:
         opf_path, manifest, spine, files = package(book)
         fragments = {}
@@ -43,10 +51,7 @@ def epub_entries(epub, coordinates):
         if nav is not None:
             navigation = next(n for n in toc.iter() if n.tag.rsplit('}', 1)[-1] == 'nav'
                 and 'toc' in n.get('{http://www.idpf.org/2007/ops}type', '').split())
-            links = [(''.join(a.itertext()).strip(), a.get('href')) for a in navigation.findall('.//{*}a')]
-        else:
-            links = [(n.find('{*}navLabel/{*}text').text.strip(), n.find('{*}content').get('src'))
-                     for n in toc.findall('.//{*}navPoint')]
+        links = _toc_links(navigation if nav is not None else toc, nav is not None)
         starts_by_path = {}
         for node, index in zip(coordinates.prefixes, coordinates.starts):
             while node and node not in starts_by_path:
@@ -54,7 +59,7 @@ def epub_entries(epub, coordinates):
                 node = node.rpartition('/')[0]
         anchors_by_file = {}
         entries = []
-        for label, href in links:
+        for label, href, parents in links:
             path, _, anchor = href.partition('#')
             target_file = resolve(toc_path, path)
             if target_file not in fragments:
@@ -76,64 +81,46 @@ def epub_entries(epub, coordinates):
                 if chapter_key(label).startswith('chapter '):
                     raise ValueError('EPUB chapter has no readable text')
                 continue
-            entries.append((label, start))
-    starts = [start for _, start in entries]
+            entries.append((label, start, parents) if hierarchy else (label, start))
+    starts = [entry[1] for entry in entries]
     if starts != sorted(starts):
         raise ValueError('EPUB table of contents is not in reading order')
     return entries
 
 
 class ChapterMap:
-    def __init__(self, epub, coordinates, timing):
-        entries = epub_entries(epub, coordinates)
-        ebook = {}
-        for i, (label, start) in enumerate(entries):
-            end = next((pos for _, pos in entries[i+1:] if pos > start), len(coordinates))
-            key = chapter_key(label)
-            if key in ebook:
-                raise ValueError('EPUB contains duplicate chapter labels')
-            ebook[key] = (label, start, end)
+    def __init__(self, epub, coordinates, timing, *, aliases=None):
+        entries = epub_entries(epub, coordinates, hierarchy=True)
         audio_entries = []
+        prior = -1
         for label, start in timing['chapters']:
+            if type(start) is not int or not prior <= start < timing['duration']:
+                raise ValueError('Invalid audio boundary')
+            prior = start
             # Libby repeats a chapter label when that chapter continues in a new file.
             continuation = re.search(r'\s+\(\d+:\d+(?::\d+)?\)$', label)
             if continuation:
                 base = label[:continuation.start()]
-                if audio_entries and chapter_key(base) == chapter_key(audio_entries[-1][0]):
+                if audio_entries and unicodedata.normalize('NFKC', base).casefold() == unicodedata.normalize('NFKC', audio_entries[-1][0]).casefold():
                     continue
                 raise ValueError('Audio continuation has no matching chapter')
+            if audio_entries and audio_entries[-1][1] == start:
+                raise ValueError('Audio sections share a start time')
             audio_entries.append((label, start))
-        audio = {}
-        for i, (label, start) in enumerate(audio_entries):
-            key = chapter_key(label)
-            end = audio_entries[i+1][1] if i+1 < len(audio_entries) else timing['duration']
-            if key in audio or start >= end:
-                raise ValueError('Audio chapter boundaries are ambiguous')
-            audio[key] = (label, start, end)
-        ebook_numbered = {key for key in ebook if key.startswith('chapter ')}
-        audio_numbered = {key for key in audio if key.startswith('chapter ')}
-        if ebook_numbered != audio_numbered:
-            raise ValueError('EPUB and audiobook chapter sequences differ')
-        keys = [key for key in ebook if key in audio]
-        if len(keys) < 2:
-            raise ValueError('Too few matching chapters')
-        if keys != [key for key in audio if key in ebook]:
-            raise ValueError('EPUB and audiobook chapters differ in order')
-        self.rows = [(ebook[key][0], ebook[key][1], ebook[key][2],
-                      audio[key][1], audio[key][2]) for key in keys]
+        if aliases:
+            labels = [label for label, _ in audio_entries]
+            if any(labels.count(label) != 1 for label in aliases):
+                raise ValueError('Manual track labels must be unique')
+            audio_entries = [(aliases.get(label, label), start) for label, start in audio_entries]
+        self.sections = SectionMap(entries, len(coordinates), audio_entries, timing['duration'])
+        if aliases:
+            self.sections.summary['method'] = 'manual'
+        self.rows = self.sections.rows
         self.coordinates = coordinates
 
     def to_audio(self, xpointer):
-        index = self.coordinates.at_or_after(xpointer)
-        for label, first, last, start, end in self.rows:
-            if first <= index < last:
-                target = start + min(end-start-1, round((index-first)/(last-first)*(end-start)))
-                return target, label
-        raise ValueError('Ebook position is outside the matched chapters')
+        return self.sections.convert(self.coordinates.at_or_after(xpointer), nearest=True)
 
     def to_text(self, milliseconds):
-        for label, first, last, start, end in self.rows:
-            if start <= milliseconds < end:
-                index = first + min(last-first-1, int((milliseconds-start)/(end-start)*(last-first)))
-                return self.coordinates[index], label
-        raise ValueError('Audio position is outside the matched chapters')
+        index, label = self.sections.convert(milliseconds, reverse=True)
+        return self.coordinates[index], label

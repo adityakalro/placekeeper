@@ -13,7 +13,8 @@ from urllib.parse import urlsplit
 from audible import Authenticator
 import httpx
 
-from placekeeper.mapping.chapters import chapter_key, epub_entries
+from placekeeper.mapping.chapters import epub_entries
+from placekeeper.mapping.sections import SectionMap
 from placekeeper.mapping.text import epub_index
 
 HOST = 'kindle-digital-delivery.amazon.com'
@@ -132,43 +133,40 @@ def extract_chapters(document, auth_path, parser_path):
 
 
 class StoreMapper:
-    """Map within matching numbered chapters using Kindle location buckets."""
+    """Use exact text when available, then bounded section estimates."""
 
-    def __init__(self, epub, table, *, epub_text=None):
+    def __init__(self, epub, table, *, epub_text=None, exact=None, legacy_document=False):
         self.epub = epub_text if epub_text is not None else epub_index(epub, include_text=False)
-        ebook = [(chapter_key(label), anchor) for label, anchor in epub_entries(epub, self.epub.coordinates)]
-        kindle = [(chapter_key(label), location) for label, location in table['toc']]
-        if any(type(location) is not int or not 1 <= location <= table['locations'] for _, location in kindle):
-            raise ValueError('Kindle chapter location is outside the book')
-        ebook_numbered = [key for key, _ in ebook if key.startswith('chapter ')]
-        kindle_numbered = [key for key, _ in kindle if key.startswith('chapter ')]
-        if len(ebook_numbered) < 2 or ebook_numbered != kindle_numbered or len(set(ebook_numbered)) != len(ebook_numbered):
-            raise ValueError('Kindle Store and EPUB numbered chapters differ')
-        self.rows = []
-        for entries, limit in ((ebook, len(self.epub.coordinates)), (kindle, table['locations']+1)):
-            ranges = {}
-            for index, (key, start) in enumerate(entries):
-                if not key.startswith('chapter '):
-                    continue
-                end = next((value for _, value in entries[index+1:] if value > start), limit)
-                if not 0 <= start < end <= limit or (ranges and start < next(reversed(ranges.values()))[1]):
-                    raise ValueError('Invalid chapter boundaries')
-                ranges[key] = (start, end)
-            self.rows.append(ranges)
+        self.exact = exact
+        entries = epub_entries(epub, self.epub.coordinates, hierarchy=True)
+        self.sections = SectionMap(entries, len(self.epub.coordinates), table['toc'],
+                                   table['locations']+1, minimum=1,
+                                   verified=legacy_document or table.get('verified') is True)
 
     def convert(self, value, reverse=False):
-        source, destination = self.rows[::-1] if reverse else self.rows
-        for key, (start, end) in source.items():
-            if start <= value < end:
-                first, last = destination[key]
-                return first + min(last-first-1, (value-start)*(last-first)//(end-start))
-        raise ValueError('Position is outside the matched chapters')
+        return self.sections.convert(value, reverse=reverse)[0]
 
     def from_sidecar(self, position):
+        if self.exact:
+            try:
+                hit = self.exact.from_sidecar(position)
+                anchor = self.epub.coordinates.at_or_after(hit['xpointer'])
+                if self.sections.contains_pair(anchor, hit['kindle_location']):
+                    return hit
+            except ValueError:
+                pass
         location = position//150+1
         return {'xpointer': self.epub.coordinates[self.convert(location, reverse=True)]}
 
     def from_xpointer(self, xpointer):
+        if self.exact:
+            try:
+                hit = self.exact.from_xpointer(xpointer)
+                anchor = self.epub.coordinates.at_or_after(xpointer)
+                if self.sections.contains_pair(anchor, hit['kindle_location']):
+                    return hit
+            except ValueError:
+                pass
         location = self.convert(self.epub.coordinates.at_or_after(xpointer))
         low = (location-1)*150
         return {'sidecar_range': [low, low+149]}

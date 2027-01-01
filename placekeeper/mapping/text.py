@@ -128,6 +128,13 @@ class TextIndex:
                 return found + index-start
         raise ValueError('No unique exact text context; mapping needs review')
 
+    def mutual_match(self, other, index):
+        """Require the selected passage to identify the same source position."""
+        matched = self.unique_match(other, index)
+        if other.unique_match(self, matched) != index:
+            raise ValueError('Passage does not match uniquely in both editions')
+        return matched
+
 
 class Coordinates(Sequence):
     """Compact integers plus one XPath prefix per text node.
@@ -289,7 +296,7 @@ class Mapper:
     def from_xpointer(self, xpointer):
         # Skip whitespace within the same text node.
         index = self.epub.coordinates.at_or_after(xpointer)
-        matched = index if self.identical else self.epub.unique_match(self.kfx, index)
+        matched = index if self.identical else self.epub.mutual_match(self.kfx, index)
         pid = self.kfx.coordinates[matched]
         location = bisect_right(self.starts, pid)
         if not location:
@@ -312,7 +319,7 @@ class Mapper:
         index = bisect_right(self.kfx.coordinates, pid-1)
         if index >= len(self.kfx.coordinates):
             raise ValueError('No text at this location')
-        matched = index if self.identical else self.kfx.unique_match(self.epub, index)
+        matched = index if self.identical else self.kfx.mutual_match(self.epub, index)
         return {'sidecar_position': position, 'kindle_location': location,
                 'xpointer': self.epub.coordinates[matched],
                 'precision': 'start of location bucket'}

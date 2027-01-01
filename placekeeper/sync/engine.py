@@ -141,8 +141,15 @@ def execute_plan(readers, state, path, dry_run, pool, mapping_skips, missing, mo
 def sync_book(root, book, plugins, dry_run=False, *, mode='automatic'):
     if mode in ('not_started', 'finished', 'paused'):
         return paused_result(mode)
+    skipped = {}
     if book.load_mapper is not None and book.mapper is None:
-        book.mapper = book.load_mapper()
+        try:
+            book.mapper = book.load_mapper()
+        except UnsupportedMapping as error:
+            provider = book.key.partition(':')[0]
+            if book.epub is None or provider not in book.bindings:
+                raise
+            skipped[provider] = str(error)
     path = Path(root) / 'progress' / (sha256(book.key.encode()).hexdigest() + '.json')
     existing = path.exists()
     if existing:
@@ -156,12 +163,11 @@ def sync_book(root, book, plugins, dry_run=False, *, mode='automatic'):
     state.update(edition=book.edition, title=book.title)
     if not existing and not dry_run and state.get('pending'):
         private_json(path, state)
-    skipped = {}
     missing = {}
     with ExitStack() as stack:
         readers = {}
         for key, plugin in plugins.items():
-            if plugin.reader is None:
+            if plugin.reader is None or key in skipped:
                 continue
             try:
                 session = stack.enter_context(plugin.reader(root, book))

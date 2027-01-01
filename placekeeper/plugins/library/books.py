@@ -39,8 +39,15 @@ def discover(root, connected):
                             'crosspoint': md5((book.get('filename', book['title']+'.epub')).encode()).hexdigest(),
                             'libby': matches[0]})
     private_json(root/'reader-books.json', {'books': entries})
-    return {'matches': [{'title': item['title'], 'status': 'ready',
-                         'epub_sha256': item['sha256'], 'services': ['crosspoint', 'libby']} for item in entries]}
+    matches = [{'title': item['title'], 'status': 'ready',
+                'epub_sha256': item['sha256'], 'services': ['crosspoint', 'libby']} for item in entries]
+    if (root/'libby-device.json').is_file():
+        from placekeeper.plugins.libby.validation import validate_books
+        profiles = [{'title': book.title, 'files': {'epub': {'path': str(book.epub), 'sha256': book.edition}}}
+                    for book in books(root) if isinstance(book, Book)]
+        if profiles:
+            matches.extend(validate_books(root, profiles))
+    return {'matches': matches}
 
 
 def books(root):

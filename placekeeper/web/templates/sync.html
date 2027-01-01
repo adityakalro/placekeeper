@@ -243,6 +243,23 @@ function render(s){
         edition_mismatch:'The ebook editions could not be verified.',retry:'Mapping failed. Try discovery again later.',
         retry_deferred:'Mapping retry pending.', delivery_unavailable:'Amazon denied delivery to this device. Placekeeper will retry later.'}[match.status]||'Map needs review.';
       item.textContent=match.title+' · '+detail;
+      function note(text){
+        const line=document.createElement('div');
+        line.className='sync-detail';
+        line.textContent=text;
+        item.append(line);
+      }
+      if(match.section_upgrade_pending)note('Kept the earlier Kindle map. New section boundaries could not be verified.');
+      for(const [service,map] of [['Kindle',match.kindle_sections],['Libby',match.libby_sections]]){
+        if(!map)continue;
+        const method={text:'verified text boundaries',headings:'matched headings',manual:'corrected headings'}[map.method];
+        const percent=(map.coverage*100).toFixed(2);
+        note(service+' · '+map.matched+'/'+map.other_total+' sections · '+percent+'% of EPUB text · '+method);
+        if(map.current_mapped===false)note('The saved '+service+' position is outside the mapped sections.');
+        for(const [label,names,total] of [['EPUB',map.unmatched,map.total],[service,map.other_unmatched,map.other_total]]){
+          if(names?.length)note('Unmatched in '+label+' · '+names.join(', ')+(total-map.matched>names.length?' …':''));
+        }
+      }
       list.append(item);
     }
   }

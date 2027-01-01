@@ -30,7 +30,8 @@ from placekeeper.plugins.library.source import LibrarySource
 from placekeeper.errors import ReadFailure
 from placekeeper.storage import ROOT, default_data_root, digest, file_sha256 as file_hash, private_json, state_lock
 from placekeeper.mapping.text import Mapper, epub_index, kfx_index
-from placekeeper.mapping.chapters import chapter_key, epub_entries
+from placekeeper.mapping.chapters import epub_entries
+from placekeeper.mapping.sections import MAP_VERSION, chapter_key
 
 VERSION = 1
 
@@ -106,6 +107,72 @@ def validate_map(mapper, count=40):
             'physical_handoff_verified':False}
 
 
+def section_table(epub, index, kindle_text, locations):
+    """Verify every section boundary in reading order, even for nonnumeric TOCs."""
+    exact = Mapper(epub, None, locations, epub_text=index, kfx_text=kindle_text)
+    toc = []
+    entries = epub_entries(epub, index.coordinates, hierarchy=True)
+    for label, offset, parents in entries:
+        try:
+            matched = index.mutual_match(kindle_text, offset)
+        except ValueError:
+            # Added front matter must not prevent the original chapter-based
+            # fallback. Keep the stricter identity check for all-named books.
+            if chapter_key(label).startswith('chapter '):
+                raise
+            continue
+        location = bisect_right(exact.starts, kindle_text.coordinates[matched])
+        toc.append([label, location, parents])
+    if len(toc) != len(entries) and sum(chapter_key(row[0]).startswith('chapter ') for row in toc) < 2:
+        raise ValueError('Incomplete text matches for a named-section edition')
+    table = {'locations': len(exact.starts), 'toc': toc, 'verified': True, 'version': MAP_VERSION}
+    mapper = StoreMapper(epub, table, epub_text=index, exact=exact)
+    return table, mapper.sections.summary
+
+
+def _record(path):
+    return {'path': str(path.resolve()), 'sha256': file_hash(path)}
+
+
+def upgrade_sections(job):
+    """Stage a verified replacement. Keep the original registry and edition identity intact."""
+    if 'chapters' not in job['files'] or job.get('map_version') == MAP_VERSION:
+        return job
+    job = {key: value for key, value in job.items() if key != 'section_upgrade_pending'}
+    path = Path(job['profile'])
+    profile = json.loads(path.read_text())
+    files = profile['files'].copy()
+    if files != job['files']:
+        raise ValueError('Profile and cache differ')
+    epub = Path(files['epub']['path'])
+    original = json.loads(Path(files['chapters']['path']).read_text())
+    if profile['kind'] == 'EBOK':
+        summary = StoreMapper(epub, original).sections.summary
+        return {**job, 'map_version': MAP_VERSION, 'kindle_sections': summary}
+
+    directory = path.parent/'map'
+    content, locations = directory/'content.json', directory/'locations.json'
+    if json.loads((directory/'source.json').read_text())['sha256'] != file_hash(path.parent/(profile['document']+'.azw8')):
+        raise ValueError('The cached Kindle text belongs to another delivery')
+    index, kindle = epub_index(epub), kfx_index(content)
+    evidence = evaluate_indexes(index, kindle)
+    if not all(evidence[key]['adequate'] for key in ('epub_to_kfx', 'kfx_to_epub')):
+        raise ValueError('Edition verification failed')
+    table, summary = section_table(epub, index, kindle, locations)
+    # Confirm that each previously published boundary remains in the same bucket.
+    rows = iter(table['toc'])
+    if original['locations'] != table['locations'] or not all(
+            any(row[:2] == old[:2] for row in rows) for old in original['toc']):
+        raise ValueError('Existing Kindle anchors changed')
+    section_path = directory/f'sections-v{MAP_VERSION}.json'
+    private_json(section_path, table)
+    files.update(sections=_record(section_path), content=_record(content), locations=_record(locations))
+    staged = path.parent/f'profile-sections-v{MAP_VERSION}.json'
+    private_json(staged, {**profile, 'files': files, 'mapping_method': 'verified section boundaries'})
+    return {**job, 'files': files, 'profile': str(staged), 'profile_sha256': file_hash(staged),
+            'map_version': MAP_VERSION, 'kindle_sections': summary}
+
+
 class Onboarder:
     def __init__(self, root, amazon_auth, kfxlib, source, catalog):
         self.root=Path(root).resolve();self.auth=Path(amazon_auth).resolve()
@@ -172,38 +239,25 @@ class Onboarder:
                 and checks[0]['evidence']['kfx_to_epub']['adequate']):
             chapters = directory/'map/chapters.json'
             candidate = possible[0]
-            epub = self.root/'epubs'/(candidate['id']+'.epub')
             index = epub_text
-            locations_data = json.loads(locations.read_text())
-            starts = [row['position'] for row in locations_data]
-            table = []
             try:
-                for label, offset in epub_entries(epub, index.coordinates):
-                    if not chapter_key(label).startswith('chapter '):
-                        continue
-                    matched = index.unique_match(kindle_text, offset)
-                    position = kindle_text.coordinates[matched]
-                    table.append([label, bisect_right(starts, position)])
-            except ValueError:
-                return {'status':'edition_mismatch', 'catalog_signature':catalog_signature}
-            chapter_table = {'locations':len(starts), 'toc':table}
-            try:
-                StoreMapper(epub, chapter_table, epub_text=index)
+                chapter_table, summary = section_table(epub, index, kindle_text, locations)
             except ValueError:
                 return {'status':'edition_mismatch', 'catalog_signature':catalog_signature}
             private_json(chapters, chapter_table)
             filename = candidate.get('filename',candidate['title']+'.epub')
             if title_counts[candidate['title']] != 1 or any(c in filename for c in '<>:"/\\|?*'):
                 return {'status':'needs_review', 'catalog_signature':catalog_signature}
-            files = {name: {'path':str(path.resolve()), 'sha256':file_hash(path)}
-                     for name, path in [('epub',epub),('chapters',chapters)]}
+            files = {'epub': _record(epub), 'chapters': _record(chapters),
+                     'content': _record(content), 'locations': _record(locations)}
             profile_path = directory/'profile.json'
             private_json(profile_path, {'schema_version':3, 'kind':'PDOC', 'document':doc,
                 'title':candidate['title'], 'readest_id':candidate['id'], 'x4_filename':filename, 'files':files,
                 'crosspoint_document':hashlib.md5(filename.encode()).hexdigest(),
-                'mapping_method':'approximate chapter fractions'})
+                'mapping_method':'verified section boundaries'})
             return {'status':'ready', 'profile':str(profile_path), 'readest_id':candidate['id'],
                     'profile_sha256':file_hash(profile_path), 'files':files,
+                    'map_version':MAP_VERSION, 'kindle_sections':summary,
                     'catalog_signature':catalog_signature}
         if len(accepted)!=1:
             return {'status':'needs_review' if accepted else 'edition_mismatch',
@@ -251,7 +305,7 @@ class Onboarder:
         if not epub.exists():
             epub = self.source.download(candidate, self.root/'epubs')
         table = extract_chapters(document['document'], self.auth, self.kfxlib)
-        StoreMapper(epub, table)
+        summary = StoreMapper(epub, table).sections.summary
         table_path = directory/'chapters.json'
         private_json(table_path, table)
         files = {key: {'path': str(path.resolve()), 'sha256': file_hash(path)}
@@ -263,7 +317,8 @@ class Onboarder:
             'title':candidate['title'], 'readest_id': candidate['id'], 'x4_filename': filename, 'files': files,
         })
         return {'status': 'ready', 'profile': str(profile), 'readest_id': candidate['id'],
-                'profile_sha256': file_hash(profile), 'files': files, 'catalog_signature': signature}
+                'profile_sha256': file_hash(profile), 'files': files, 'catalog_signature': signature,
+                'map_version': MAP_VERSION, 'kindle_sections': summary}
 
     def run_once(self, loan_root=None, *, excluded_documents=()):
         with state_lock(self.state_path):
@@ -325,6 +380,11 @@ class Onboarder:
                     if not damaged and Path(old['profile']).exists() \
                             and file_hash(old['profile'])==old.get('profile_sha256'):
                         old['catalog_signature'] = signature
+                        try:
+                            self.state['jobs'][doc] = upgrade_sections(old)
+                        except (OSError, ValueError, KeyError, TypeError, BadZipFile, ET.ParseError, StopIteration):
+                            # Missing source or uncertain new anchors must not retire a working map.
+                            old['section_upgrade_pending'] = True
                         events.append({'document':doc,'status':'cached'})
                         if old.get('readest_id') not in mapped_editions:
                             ready.append(doc)
@@ -379,6 +439,7 @@ class Onboarder:
             report['matches'] = [
                 {'title': documents[doc]['title'], 'kind': documents[doc].get('kind', 'PDOC'),
                  'status': 'ready' if doc in ready else job['status'],
+                 **{key:job[key] for key in ('kindle_sections','section_upgrade_pending') if key in job},
                  **({'epub_sha256': job['files']['epub']['sha256']} if job.get('files', {}).get('epub') else {})}
                 for doc, job in self.state['jobs'].items()
                 if doc in documents and job['status'] not in ('waiting_for_epub', 'removed')

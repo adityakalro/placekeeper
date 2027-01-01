@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 
+from placekeeper.errors import UnsupportedMapping
 from placekeeper.mapping.text import Mapper
 from placekeeper.storage import digest, file_sha256
 
@@ -21,6 +22,8 @@ def load_profile(path, *, expected_sha256=None):
     files = {}
     store_book = profile.get('schema_version') == 3
     names = ('epub', 'chapters') if store_book else ('epub', 'content', 'locations')
+    if store_book:
+        names += tuple(key for key in ('sections', 'content', 'locations') if key in profile['files'])
     for name in names:
         record = profile['files'][name]
         # Existing profiles store paths relative to the project, one level above
@@ -36,7 +39,17 @@ def load_profile(path, *, expected_sha256=None):
         if (profile.get('kind') not in ('EBOK', 'PDOC')
                 or hashlib.md5(profile['x4_filename'].encode()).hexdigest() != profile['crosspoint_document']):
             raise ValueError('Store profile has an unsupported identity')
-        return profile, StoreMapper(files['epub'], json.loads(files['chapters'].read_text())), digest(profile)
+        table = json.loads(files.get('sections', files['chapters']).read_text())
+        exact = None
+        if table.get('verified'):
+            exact = Mapper(files['epub'], files['content'], files['locations'])
+        try:
+            mapper = StoreMapper(files['epub'], table, epub_text=exact.epub if exact else None,
+                                 exact=exact, legacy_document=profile['kind'] == 'PDOC' and exact is None)
+        except ValueError:
+            # The EPUB was fingerprint-checked and remains usable by other readers.
+            raise UnsupportedMapping('Kindle sections could not be aligned. Run Find new books.') from None
+        return profile, mapper, digest(profile)
     mapper = Mapper(**files)
     if profile.get('schema_version') == 2:
         if (profile.get('status') != 'ready_for_dry_run'

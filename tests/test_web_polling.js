@@ -130,3 +130,15 @@ test('last failed progress job remains visible instead of showing ready',async()
   assert.equal(p.elements.get('syncErrorMessage').textContent,'Worker could not start');
   assert.equal(p.elements.get('phase').textContent,'Sync needs attention.');
 });
+
+test('discovery shows section coverage and unsupported saved positions',async()=>{
+  const p=page();
+  const match={title:'Sample',status:'ready',libby_sections:{matched:3,total:4,other_total:5,
+    coverage:0.8721,method:'headings',current_mapped:false,unmatched:['Interlude'],other_unmatched:['Credits']}};
+  await p.respond({...status,last_discovery:{discovery:{matches:[match]}}});
+  const detail=p.elements.get('discoveryMatches').children[0].children.map(line=>line.textContent).join(' ');
+  assert.match(detail,/3\/5 sections · 87.21% of EPUB text/);
+  assert.match(detail,/saved Libby position is outside/);
+  assert.match(detail,/Interlude/);
+  assert.match(detail,/Credits/);
+});

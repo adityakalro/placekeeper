@@ -8,7 +8,7 @@ Placekeeper helps you pick up where you left off across Send to Kindle documents
 - An Amazon account with a **Send to Kindle** personal document and the matching EPUB uploaded to **Placekeeper**. Use the same ebook edition in both places.
 - At least one sync destination. Use the sync account configured on your **CrossPoint X4**, an active **Libby audiobook loan**, or both.
 
-Each installation uses one household’s accounts. The included Kindle catalog uses uploaded EPUBs to match editions; Readest is optional. Additional plugins can provide their own verified catalogs. Kindle positions are approximate to a location bucket, and Libby positions are approximate within matched chapters. Placekeeper can build maps for Send to Kindle documents and supported Kindle Store books. Store maps align numbered chapters and estimate positions within each chapter.
+Each installation uses one household’s accounts. The included Kindle catalog uses uploaded EPUBs to match editions; Readest is optional. Additional plugins can provide their own verified catalogs. Kindle positions are approximate to a location bucket, and Libby positions are approximate within matched chapters. Placekeeper can build maps for Send to Kindle documents and supported Kindle Store books. Store maps align named and numbered sections and estimate positions within each section.
 
 ## 1. Install Placekeeper
 
@@ -150,7 +150,25 @@ See [sharing guide](docs/sharing.md) for the publication boundary. The implement
 
 Protocol references: [Kindle registration research](https://github.com/mkb79/kindle), [personal-document KFX delivery](https://github.com/kafkasl/ksync), [Readest reader APIs](https://github.com/readest/readest/tree/main/apps/readest-app/src/app/api/crosspoint), and [CrossPoint Sync API](https://github.com/crosspoint-reader/crosspoint-sync/blob/main/docs/API.md).
 
-Chapter mapping can approximate compatible Send to Kindle editions when their texts differ slightly. Discovery matches every numbered EPUB chapter start to unique Kindle text, then estimates progress within each matched chapter. Audiobook validation checks the numbered chapter sequence and samples each chapter in both directions.
+### How sections line up across readers
+
+The EPUB supplies a common text offset for CrossPoint, Kindle and Libby. For slightly different Send to Kindle editions, discovery verifies the text around each table-of-contents entry in both directions. Sync prefers an exact passage match and can estimate within the verified section if the surrounding text differs. Kindle Store maps use location ranges. Libby uses elapsed time within the corresponding section, so narration speed, introductions and omissions can affect precision.
+
+The shared matcher keeps the parent story or part when available. It recognizes named sections, numbered series with subtitles, Roman numerals, and spoken chapter numbers. Repeated chapter numbers must occur in the same order. A small parent spelling difference needs a unique matching sequence of at least three distinct child headings. Ambiguous named sections remain unmapped. An unsupported destination is skipped so that the other readers can still sync.
+
+After upgrading, run **Find new books** once or wait for scheduled discovery. Placekeeper checks old section maps against cached Kindle material, verifies the previous boundaries, and publishes the replacement using the same edition identity. Existing progress receipts remain usable. If verification fails, the original map remains active and discovery reports the pending upgrade. Full-text maps need no migration.
+
+Expand **Discovered books** to see matched sections, EPUB text coverage, the matching method and a sample of missing headings. Discovery checks three positions in each matched audio section and reports when the saved listening position is outside the map. For a preview without changing progress, run `.venv/bin/python -m placekeeper.sync.preview`.
+
+#### Correct a Libby track label manually
+
+For an ambiguous name, look up the book’s `recording` value in `web-last-discovery.json` in the private data directory. Create `section-aliases/<recording>.json` there. Use exact, unique Libby track names as keys and the corresponding headings as values. Include the story prefix when it distinguishes repeated sections.
+
+```json
+{"The Orchard - Early Years": "The Orchard - Prologue"}
+```
+
+The correction applies only to the verified EPUB and that recording’s chapter list and timings. It goes through the same order and boundary checks. Preview before syncing, then run **Find new books** to refresh coverage. Delete the correction file to restore automatic matching.
 
 ## Pausing individual books
 

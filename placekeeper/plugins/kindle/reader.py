@@ -6,6 +6,7 @@ import json
 from audible import Authenticator
 import httpx
 
+from placekeeper.errors import UnsupportedMapping
 from placekeeper.plugins.contracts import Observation
 from placekeeper.plugins.transport import check_write, json_reader
 from .progress import kindle_position, read_sidecar, write_position
@@ -23,7 +24,12 @@ class KindleReader:
         self.sidecar = read_sidecar(self.get, self.auth, self.document, self.kind)
         position = kindle_position(self.sidecar, self.document, self.kind)
         coordinates = self.mapper.epub.coordinates
-        anchor = coordinates.at_or_after(self.mapper.from_sidecar(position)['xpointer'])
+        try:
+            anchor = coordinates.at_or_after(self.mapper.from_sidecar(position)['xpointer'])
+        except ValueError:
+            if position != 0:
+                raise UnsupportedMapping('Kindle’s saved position is outside the mapped chapters.') from None
+            anchor = 0
         fraction = anchor/max(1, len(coordinates)-1)
         receipt, pending = hint['receipt'], hint['pending']
         if receipt and receipt['position'] == position:
@@ -44,7 +50,10 @@ class KindleReader:
             return False
 
     def target(self, anchor, current):
-        low, high = self.bucket(anchor)
+        try:
+            low, high = self.bucket(anchor)
+        except ValueError:
+            raise UnsupportedMapping('The selected position is outside Kindle’s mapped sections.') from None
         return high if current.native < low else None
 
     def write(self, target):

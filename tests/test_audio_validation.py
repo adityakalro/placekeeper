@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from placekeeper.errors import MissingProgress
 from placekeeper.plugins.libby.validation import validate_books
 
 
@@ -17,9 +18,10 @@ class AudioValidationTests(unittest.TestCase):
             profile = {'x4_filename': 'Book.epub', 'files': {'epub': {
                 'path': str(epub), 'sha256': sha256(b'book').hexdigest()}}}
             client = Mock()
+            client.position.side_effect = MissingProgress('No saved position')
             client.open_player.return_value = (Mock(), None, {'chapters': [], 'duration': 100})
             with patch('placekeeper.plugins.libby.validation.Libby', return_value=client), \
-                    patch('placekeeper.plugins.libby.validation.validate_chapters', return_value=9) as validate:
+                    patch('placekeeper.plugins.libby.validation.validate_chapters', return_value={'checks': 9, 'summary': {}, 'ranges': []}) as validate:
                 self.assertEqual(validate_books(root, [profile])[0]['chapter_checks'], 9)
                 validate_books(root, [profile])
                 self.assertEqual(validate.call_count, 1)

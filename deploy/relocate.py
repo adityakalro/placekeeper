@@ -18,7 +18,7 @@ def relocate(data_root, previous_root):
         if value.startswith('.private/'):
             return str(data_root/value[len('.private/'):])
         return value
-    profiles=list((data_root/'onboarding/books').glob('*/profile.json'))
+    profiles=list((data_root/'onboarding/books').glob('*/profile*.json'))
     for manual in data_root.glob('*profile.json'):
         candidate=json.loads(manual.read_text())
         files=set(candidate.get('files',{}))
